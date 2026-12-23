@@ -18,11 +18,20 @@
 
 ## 功能亮点
 
-- 🔌 **电源控制**　输出开关、AC 输入与 PWR_OK 状态、启动自检和故障锁存
-- 📟 **双色 OLED**　六种显示风格、十一类信息页、按键多击操作、横向长文本滚动和待机屏保
-- 🌡️ **测量与散热**　输入输出电压、电流、功率、负载率、温度、风扇调速及条件任务
-- 📶 **网页控制台**　Wi-Fi 扫描、参数校准、趋势记录、设备诊断、访问密码及 OTA 固件升级
-- 🧰 **开发维护**　ESP-IDF 工程、桌面回归测试、离线网页预览和版本发布工具
+<table>
+<tr>
+<td width="50%"><h3>🔌 电源控制</h3><p>输出启停、AC 输入与 PWR_OK 状态、自检时序和故障锁存</p></td>
+<td width="50%"><h3>📟 双色 OLED</h3><p>六种显示风格、十一类信息页、多击按键、长文本滚动和低亮度屏保</p></td>
+</tr>
+<tr>
+<td><h3>🌡️ 测量与散热</h3><p>输入输出电压、电流、功率、负载率、温度、风扇控制和自动任务</p></td>
+<td><h3>📶 网页控制台</h3><p>Wi-Fi 扫描、参数校准、实时趋势、设备诊断、密码保护和 OTA 升级</p></td>
+</tr>
+<tr>
+<td><h3>🧰 开发与验证</h3><p>ESP-IDF 工程、桌面回归测试、离线网页预览和版本发布工具</p></td>
+<td><h3>🛡️ 安全与兼容</h3><p>分级故障提示、保护锁存、型号识别及可配置 PMBus 解码</p></td>
+</tr>
+</table>
 
 ## 实拍与界面
 
@@ -129,3 +138,13 @@ python -m esptool --chip esp32c3 image-info build\dell_powerdeck.bin
 当前控制板为六层 PCB。嘉立创开源广场页面尚未发布，正式上架后补充链接。仓库目前以固件、网页和 OLED 预览及实拍图为主。
 
 请勿提交 Wi-Fi 密码、设备后台密码、私钥或访问令牌。个人 sdkconfig 和编译产物不纳入版本管理。
+
+## ⭐ 星标历史
+
+如果这个项目对你有帮助，欢迎点亮右上角的 Star。下面的图表会展示仓库获得星标的历史趋势。
+
+<div align="center">
+<a href="https://star-history.com/#ZongZiTongXue/Dell-PowerDeck&Date">
+<img src="https://api.star-history.com/svg?repos=ZongZiTongXue/Dell-PowerDeck&type=Date" alt="Dell PowerDeck GitHub 星标历史" width="720">
+</a>
+</div>
