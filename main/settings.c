@@ -1,0 +1,284 @@
+#include "settings.h"
+
+#include <string.h>
+#include <stddef.h>
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "settings";
+static const char *NVS_NS = "d495e";
+static const char *NVS_KEY = "cfg";
+
+static app_settings_t s_cfg;
+static calibration_t s_cal;
+static bool s_cal_loaded;
+static SemaphoreHandle_t s_mutex;
+
+static void cal_defaults(void)
+{
+    memset(&s_cal, 0, sizeof(s_cal));
+    s_cal.vout = 0.383f; /* original D495E-S1 calibration */
+}
+
+static void set_defaults(app_settings_t *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->magic = SETTINGS_MAGIC;
+    c->version = SETTINGS_VERSION;
+    c->wifi_enabled = true; /* station enable flag; needs SSID to connect */
+    c->sta_ssid[0] = '\0';
+    c->sta_pass[0] = '\0';
+    c->ap_enabled = true;
+    strlcpy(c->ap_ssid, "Dell-PowerDeck", sizeof(c->ap_ssid));
+    c->ap_pass[0] = '\0'; /* open hotspot: no password */
+    c->brightness = 100;
+    c->auto_power_on = false;
+    c->period_count = 0;
+    c->cond_count = 0;
+    c->next_task_id = 1;
+}
+
+static void page_order_load(void);
+void settings_init(void)
+{
+    if (!s_mutex) {
+        s_mutex = xSemaphoreCreateMutex();
+    }
+    bool loaded = false;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        size_t sz = sizeof(s_cfg);
+        err = nvs_get_blob(h, NVS_KEY, &s_cfg, &sz);
+        if (err == ESP_OK && sz == sizeof(s_cfg) && s_cfg.magic == SETTINGS_MAGIC) {
+            loaded = true;
+            ESP_LOGI(TAG, "settings loaded from NVS (v%u, period=%u cond=%u)", (unsigned)s_cfg.version,
+                     (unsigned)s_cfg.period_count, (unsigned)s_cfg.cond_count);
+        }
+        nvs_close(h);
+    }
+    if (!loaded) {
+        set_defaults(&s_cfg);
+        ESP_LOGI(TAG, "using default settings (AP '%s', open)", s_cfg.ap_ssid);
+        settings_save();
+    } else if (s_cfg.version < SETTINGS_VERSION) {
+        // Preserve any password already configured by the owner.
+        s_cfg.version = SETTINGS_VERSION;
+        settings_save();
+        ESP_LOGI(TAG, "settings migrated to v%u", SETTINGS_VERSION);
+    }
+    /* ---- calibration (separate NVS blob, key "cal") ---- */
+    s_cal_loaded = false;
+    cal_defaults();
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t csz = sizeof(s_cal);
+        if (nvs_get_blob(h, "cal", &s_cal, &csz) == ESP_OK && csz == sizeof(s_cal)) {
+            s_cal_loaded = true;
+        }
+        nvs_close(h);
+    }
+    if (!s_cal_loaded) {
+        cal_defaults();
+        settings_save_cal();
+        ESP_LOGI(TAG, "calibration defaults written (vout offset 0.383 V)");
+    } else {
+        ESP_LOGI(TAG, "calibration loaded: vout=%.3f iout=%.3f vin=%.3f iin=%.3f", s_cal.vout, s_cal.iout,
+                 s_cal.vin, s_cal.iin);
+    }
+
+    deck_load(loaded);
+    page_order_load();
+    /* sanity clamps in case of corrupted blob */
+    if (s_cfg.period_count > MAX_PERIOD_TASKS) s_cfg.period_count = MAX_PERIOD_TASKS;
+    if (s_cfg.cond_count > MAX_COND_TASKS) s_cfg.cond_count = MAX_COND_TASKS;
+    if (s_cfg.brightness > 100) s_cfg.brightness = 100;
+    if (s_cfg.next_task_id == 0) s_cfg.next_task_id = 1;
+}
+
+app_settings_t *settings_get(void)
+{
+    return &s_cfg;
+}
+
+static bool save_blob(const char *key, const void *data, size_t length)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, key, data, length);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) ESP_LOGE(TAG, "save %s failed: %s", key, esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
+bool settings_save(void)
+{
+    return save_blob(NVS_KEY, &s_cfg, sizeof s_cfg);
+}
+
+// Only called from the startup loop, before Wi-Fi, PMBus or scheduler tasks start.
+bool settings_factory_reset(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_erase_all(h) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+calibration_t *settings_get_cal(void)
+{
+    return &s_cal;
+}
+
+bool settings_save_cal(void)
+{
+    return save_blob("cal", &s_cal, sizeof s_cal);
+}
+
+bool settings_lock(void)
+{
+    if (!s_mutex) {
+        return false;
+    }
+    return xSemaphoreTake(s_mutex, pdMS_TO_TICKS(1000)) == pdTRUE;
+}
+
+void settings_unlock(void)
+{
+    if (s_mutex) {
+        xSemaphoreGive(s_mutex);
+    }
+}
+
+static deck_settings_t s_deck;
+static portMUX_TYPE s_deck_mux = portMUX_INITIALIZER_UNLOCKED;
+
+_Static_assert(offsetof(deck_settings_t, saver_s) == 28 && offsetof(deck_settings_t, temp3_offset) == 20,
+               "deck NVS layout");
+
+bool deck_valid(const deck_settings_t *v)
+{
+    return v->max_minutes <= 10080 && v->saver_mode <= 2 &&
+           (v->saver_s == 0 || (v->saver_s >= 10 && v->saver_s <= 3600)) &&
+           (v->suffix_len == 0 || v->suffix_len == 3 || v->suffix_len == 4 || v->suffix_len == 6 ||
+            v->suffix_len == 12) &&
+           v->version == 2 && v->triple_click < KEY_COUNT && v->style < STYLE_COUNT &&
+           v->start_page < PAGE_COUNT && v->click < KEY_COUNT && v->double_click < KEY_COUNT &&
+           v->hold_ms >= 1500 && v->hold_ms <= 5000 &&
+           (v->cycle_s == 0 || (v->cycle_s >= 5 && v->cycle_s <= 120)) &&
+           (v->dim_s == 0 || (v->dim_s >= 10 && v->dim_s <= 3600)) && v->scroll_speed >= 8 &&
+           v->scroll_speed <= 60 && v->rated_w <= 10000 && v->address >= 0x58 && v->address <= 0x5F &&
+           v->profile < PROFILE_COUNT && v->extended <= 1 && v->self_test <= 1 && v->temp3_offset >= -100 &&
+           v->temp3_offset <= 100 && v->linear_offset >= -10 && v->linear_offset <= 10;
+}
+
+static uint8_t default_suffix(void)
+{
+    return (!strcmp(s_cfg.ap_ssid, "Dell-PowerDeck") || !strcmp(s_cfg.ap_ssid, "D495E-S1")) ? 4 : 0;
+}
+
+void deck_load(bool legacy)
+{
+    nvs_handle_t h;
+    size_t sz = sizeof(s_deck);
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        esp_err_t err = nvs_get_blob(h, "deck", &s_deck, &sz);
+        nvs_close(h);
+        if (err == ESP_OK && (sz == sizeof(s_deck) || (sz == 28 && s_deck.version == 1))) {
+            bool upgrade = s_deck.version == 1;
+            if (upgrade) {
+                s_deck.version = 2;
+                s_deck.saver_s = 300;
+                s_deck.saver_mode = 1;
+                s_deck.max_minutes = 0;
+                if (s_deck.click == KEY_NEXT && s_deck.double_click == KEY_STYLE)
+                    s_deck.double_click = KEY_PREV;
+                s_deck.triple_click = KEY_STYLE;
+                s_deck.suffix_len = default_suffix();
+            }
+            if (deck_valid(&s_deck)) {
+                if (upgrade && !deck_save(&s_deck)) ESP_LOGE(TAG, "Could not persist key migration");
+                return;
+            }
+        }
+    }
+    deck_settings_t initial = {
+        .version = 2,
+        .click = KEY_NEXT,
+        .double_click = KEY_PREV,
+        .triple_click = KEY_STYLE,
+        .suffix_len = default_suffix(),
+        .scroll_speed = 24,
+        .hold_ms = 2000,
+        .dim_s = 120,
+        .saver_s = 300,
+        .saver_mode = 1,
+        .address = 0x58,
+        .profile = legacy ? PROFILE_D495 : PROFILE_AUTO,
+    };
+    s_deck = initial;
+    if (!deck_save(&initial)) ESP_LOGE(TAG, "Could not persist PowerDeck defaults");
+}
+
+deck_settings_t deck_get(void)
+{
+    taskENTER_CRITICAL(&s_deck_mux);
+    deck_settings_t copy = s_deck;
+    taskEXIT_CRITICAL(&s_deck_mux);
+    return copy;
+}
+
+// Callers serialize edit / commit with settings_lock(). Never hold a spinlock over NVS.
+bool deck_save(const deck_settings_t *next)
+{
+    if (!deck_valid(next)) return false;
+    if (!save_blob("deck", next, sizeof(*next))) return false;
+    taskENTER_CRITICAL(&s_deck_mux);
+    s_deck = *next;
+    taskEXIT_CRITICAL(&s_deck_mux);
+    return true;
+}
+
+static page_order_t pages;
+static bool valid_pages(page_order_t order)
+{
+    unsigned mask = 0;
+    for (int i = 0; i < PAGE_COUNT; ++i) {
+        if (order.ids[i] >= PAGE_COUNT) return false;
+        mask |= 1u << order.ids[i];
+    }
+    return mask == (1u << PAGE_COUNT) - 1;
+}
+static void page_order_load(void)
+{
+    nvs_handle_t h;
+    size_t n = sizeof pages;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        esp_err_t result = nvs_get_blob(h, "pages", &pages, &n);
+        nvs_close(h);
+        if (result == ESP_OK && n == sizeof pages && valid_pages(pages)) return;
+    }
+    pages = (page_order_t){.ids = DEFAULT_PAGE_ORDER};
+}
+page_order_t page_order_get(void)
+{
+    taskENTER_CRITICAL(&s_deck_mux);
+    page_order_t copy = pages;
+    taskEXIT_CRITICAL(&s_deck_mux);
+    return copy;
+}
+bool page_order_save(page_order_t order)
+{
+    if (!valid_pages(order) || !save_blob("pages", &order, sizeof order)) return false;
+    taskENTER_CRITICAL(&s_deck_mux);
+    pages = order;
+    taskEXIT_CRITICAL(&s_deck_mux);
+    return true;
+}

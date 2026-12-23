@@ -1,0 +1,141 @@
+// Exercise the firmware's NVS loader against the original d495e keys and byte layout.
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#undef NDEBUG
+#include <assert.h>
+#include "settings.h"
+#define ESP_OK 0
+#define ESP_LOGE(...)
+#define ESP_LOGI(...)
+#define portMUX_TYPE int
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define taskENTER_CRITICAL(p) (void)(p)
+#define taskEXIT_CRITICAL(p) (void)(p)
+#define pdMS_TO_TICKS(t) t
+#define xSemaphoreCreateMutex() 1
+#define xSemaphoreTake(m, t) 1
+#define xSemaphoreGive(m) (void)m
+#define pdTRUE 1
+#define NVS_READONLY 0
+#define NVS_READWRITE 1
+#define nvs_commit(h) 0
+#define nvs_close(h) (void)h
+#define strlcpy(d, s, n) snprintf(d, n, "%s", s)
+typedef int esp_err_t, nvs_handle_t, SemaphoreHandle_t;
+static struct {
+    size_t size;
+    uint8_t buf[512];
+} mem[4];
+static bool fail_write;
+static int key_index(const char *name)
+{
+    if (!strcmp(name, "cfg")) return 0;
+    if (!strcmp(name, "cal")) return 1;
+    if (!strcmp(name, "pages")) return 3;
+    assert(!strcmp(name, "deck"));
+    return 2;
+}
+static int nvs_open(const char *name, int mode, int *h)
+{
+    assert(!strcmp(name, "d495e"));
+    *h = 1;
+    return 0;
+}
+static int nvs_get_blob(int h, const char *name, void *d, size_t *sz)
+{
+    int k = key_index(name);
+    if (!mem[k].size || *sz < mem[k].size) return -1;
+    *sz = mem[k].size;
+    memcpy(d, mem[k].buf, *sz);
+    return 0;
+}
+static int nvs_set_blob(int h, const char *name, const void *d, size_t sz)
+{
+    int k = key_index(name);
+    if (fail_write) return -1;
+    assert(sz <= 512);
+    mem[k].size = sz;
+    memcpy(mem[k].buf, d, sz);
+    return 0;
+}
+static int nvs_erase_all(int h)
+{
+    if (fail_write) return -1;
+    memset(mem, 0, sizeof mem);
+    return 0;
+}
+#include "settings.c"
+int main(void)
+{
+    settings_init();
+    assert(deck_get().profile == PROFILE_AUTO && !deck_get().self_test);
+    assert(!strcmp(settings_get()->ap_ssid, "Dell-PowerDeck"));
+    page_order_t pages = page_order_get();
+    assert(pages.ids[1] == PAGE_OUTPUT);
+    pages.ids[1] = PAGE_INPUT;
+    assert(!page_order_save(pages));
+    pages.ids[2] = PAGE_OUTPUT;
+    assert(page_order_save(pages));
+    settings_init();
+    assert(page_order_get().ids[1] == PAGE_INPUT);
+    memset(mem, 0, sizeof mem);
+    app_settings_t old = {.magic = 0x44343935,
+                          .version = 2,
+                          .period_count = 1,
+                          .cond_count = 1,
+                          .next_task_id = 3,
+                          .ap_enabled = true,
+                          .ap_ssid = "D495E-S1",
+                          .brightness = 69,
+                          .auto_power_on = true};
+    old.period_tasks[0].id = 1;
+    old.cond_tasks[0].threshold = 124.75f;
+    calibration_t cal = {.vout = .391f, .iin = .11f};
+    nvs_set_blob(1, "cfg", &old, sizeof old);
+    nvs_set_blob(1, "cal", &cal, sizeof cal);
+    settings_init();
+    assert(deck_get().profile == PROFILE_D495 && !deck_get().self_test);
+    assert(!memcmp(&old, settings_get(), sizeof old) && !memcmp(&cal, settings_get_cal(), sizeof cal));
+    deck_settings_t d = deck_get();
+    assert(d.version == 2 && d.double_click == KEY_PREV && d.triple_click == KEY_STYLE && d.suffix_len == 4);
+    d.version = 1;
+    d.double_click = KEY_STYLE;
+    d.triple_click = d.suffix_len = 0xff;
+    d.self_test = 1;
+    d.temp3_offset = 1.25f;
+    nvs_set_blob(1, "deck", &d, 28);
+    settings_init();
+    d = deck_get();
+    assert(d.saver_s == 300 && d.saver_mode == 1 && !d.max_minutes && d.double_click == KEY_PREV &&
+           d.triple_click == KEY_STYLE && d.self_test && d.temp3_offset == 1.25f && d.suffix_len == 4);
+    d.version = 1;
+    d.double_click = KEY_HOME;
+    nvs_set_blob(1, "deck", &d, 28);
+    settings_init();
+    d = deck_get();
+    assert(d.double_click == KEY_HOME);
+    d.style = STYLE_WINDOW;
+    d.address = 0x5F;
+    d.profile = PROFILE_LINEAR;
+    assert(deck_save(&d));
+    settings_init();
+    assert(deck_get().style == STYLE_WINDOW && deck_get().address == 0x5F);
+    d.hold_ms = 100;
+    assert(!deck_save(&d));
+    d.hold_ms = 2000;
+    d.address = 0x3C;
+    assert(!deck_save(&d));
+    fail_write = true;
+    d.address = 0x58;
+    assert(!deck_save(&d));
+    assert(deck_get().address == 0x5F);
+    assert(!settings_factory_reset());
+    fail_write = false;
+    assert(settings_factory_reset());
+    settings_init();
+    assert(!settings_get()->period_count && !settings_get()->auto_power_on && !deck_get().self_test &&
+           settings_get_cal()->vout == .383f);
+    puts("PASS NVS defaults, legacy settings, tasks, offsets, reboot, bounds and failed write");
+}

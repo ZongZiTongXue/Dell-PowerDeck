@@ -1,0 +1,317 @@
+// Pin-level simulator for the real psu_ctrl.c and scheduler, with a monotonic test clock.
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include "portal.h"
+#include <stddef.h>
+#include <time.h>
+#undef NDEBUG
+#include <assert.h>
+#include "psu_ctrl.h"
+#include "settings.h"
+#include "telemetry.h"
+#define GPIO_NUM_0 0
+#define GPIO_NUM_1 1
+#define GPIO_NUM_5 5
+#define GPIO_NUM_6 6
+#define GPIO_NUM_7 7
+#define GPIO_NUM_10 10
+#define GPIO_MODE_INPUT 1
+#define GPIO_MODE_OUTPUT 2
+#define GPIO_PULLUP_DISABLE 0
+#define GPIO_PULLUP_ENABLE 1
+#define GPIO_PULLDOWN_DISABLE 0
+#define GPIO_INTR_DISABLE 0
+#define GPIO_INTR_NEGEDGE 1
+#define IRAM_ATTR
+#define ESP_LOGW(...)
+#define ESP_LOGE(...)
+#define ESP_LOGI(...)
+#define ESP_OK 0
+#define ESP_ERR_INVALID_STATE 1
+#define ESP_ERROR_CHECK(x) ((void)(x))
+#define portMUX_TYPE int
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define taskENTER_CRITICAL(p) (void)(p)
+#define taskEXIT_CRITICAL(p) (void)(p)
+#define pdMS_TO_TICKS(t) (t)
+typedef int esp_err_t;
+typedef void *i2c_master_bus_handle_t;
+typedef struct {
+    int pin_bit_mask, mode, pull_up_en, pull_down_en, intr_type;
+} gpio_config_t;
+static uint32_t ms, kill_changed, on_changed;
+static int gpio[12];
+static void (*irq)(void *);
+static int64_t esp_timer_get_time(void)
+{
+    return (int64_t)ms * 1000;
+}
+static void vTaskDelay(int ticks)
+{
+    ms += ticks;
+}
+static int gpio_config(void *p)
+{
+    return 0;
+}
+static int gpio_install_isr_service(int flags)
+{
+    return 0;
+}
+static int gpio_isr_handler_add(int pin, void (*cb)(void *), void *arg)
+{
+    irq = cb;
+    return 0;
+}
+static int gpio_get_level(int pin)
+{
+    return gpio[pin];
+}
+static void gpio_set_level(int pin, int level)
+{
+    if (pin == 1 && level) assert(gpio[10] && ms - kill_changed >= 10);
+    if (pin == 10 && !level && gpio[10]) assert(!gpio[1] && ms - on_changed >= 10);
+    if (pin == 1) on_changed = ms;
+    if (pin == 10) kill_changed = ms;
+    gpio[pin] = level;
+}
+#include "psu_ctrl.c"
+#include "startup.c"
+static bool clock_ready;
+bool wifi_mgr_clock_ready(void)
+{
+    return clock_ready;
+}
+static app_settings_t cfg;
+app_settings_t *settings_get(void)
+{
+    return &cfg;
+}
+bool settings_save(void)
+{
+    return true;
+}
+bool settings_lock(void)
+{
+    return true;
+}
+void settings_unlock(void)
+{
+}
+esp_err_t pmbus_write_fan_percent(uint8_t percent)
+{
+    (void)percent;
+    return ESP_OK;
+}
+static struct tm date;
+#define time(p) ((time_t)ms + 1704067200)
+#define localtime_r(t, out) (*(out) = date)
+#define TAG SCHEDULE_TAG
+#include "sched.c"
+#undef TAG
+static void advance(int dt)
+{
+    ms += dt;
+    psu_ctrl_tick();
+}
+static void off(void)
+{
+    assert(!gpio[1] && !gpio[10]);
+}
+int main(void)
+{
+    // DNS for the local Wi-Fi sign-in page. An IPv6 question gets an empty answer.
+    uint8_t query[64] = {0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 4, 'd', 'e', 'c', 'k', 0, 0, 1, 0, 1};
+    assert(portal_reply(query, 22, sizeof query) == 38 && query[7] == 1 && query[0] == 0x12 &&
+           query[1] == 0x34);
+    assert(query[34] == 192 && query[35] == 168 && query[36] == 4 && query[37] == 1);
+    query[2] = 1;
+    query[7] = 0;
+    query[19] = 28;
+    assert(portal_reply(query, 22, sizeof query) == 22 && query[7] == 0);
+    query[2] = 1;
+    assert(!portal_reply(query, 18, sizeof query));
+
+    gpio[0] = gpio[5] = 1;
+    psu_ctrl_init();
+    off();
+    startup_t b = {.start = ms};
+    assert(startup_step(&b, ms, false, false) == BOOT_LOADING);
+    advance(3500);
+    assert(startup_step(&b, ms, false, false) == BOOT_DONE);
+    off();
+    b = (startup_t){.start = ms};
+    assert(startup_step(&b, ms, false, true) == BOOT_WAIT);
+    advance(400);
+    gpio[7] = 1;
+    advance(0);
+    advance(99);
+    assert(startup_step(&b, ms, false, true) == BOOT_WAIT);
+    advance(1);
+    assert(startup_step(&b, ms, false, true) == BOOT_HOLD);
+    uint32_t confirmed = ms;
+    advance(499);
+    assert(startup_step(&b, ms, false, true) == BOOT_HOLD && gpio[1]);
+    advance(1);
+    assert(startup_step(&b, ms, false, true) == BOOT_PASS && on_changed - confirmed == 500);
+    off();
+    gpio[7] = 0;
+    advance(0);
+    advance(101);
+    b = (startup_t){.start = ms};
+    assert(startup_step(&b, ms, false, true) == BOOT_WAIT);
+    advance(3501);
+    assert(startup_step(&b, ms, false, true) == BOOT_DONE && psu_ctrl_fault() == PSU_FAULT_START_TIMEOUT);
+    off();
+    psu_ctrl_clear_fault();
+    b = (startup_t){.start = ms};
+    assert(startup_step(&b, ms, false, true) == BOOT_WAIT);
+    advance(10);
+    assert(startup_step(&b, ms, true, true) == BOOT_RESET);
+    off();
+    advance(5000);
+    assert(startup_step(&b, ms, true, true) == BOOT_RELEASE);
+    assert(startup_step(&b, ms, false, true) == BOOT_RELEASE);
+    advance(200);
+    assert(startup_step(&b, ms, false, true) == BOOT_SAVED);
+    off();
+    b = (startup_t){.start = ms};
+    startup_step(&b, ms, true, true);
+    advance(4999);
+    assert(startup_step(&b, ms, false, true) == BOOT_DONE && b.cancelled);
+    off();
+    assert(psu_maintenance_begin());
+    assert(!psu_ctrl_request_on());
+    psu_ctrl_post_on();
+    advance(50);
+    off();
+    psu_maintenance_end();
+    advance(20);
+    off();
+    psu_ctrl_post_off();
+    psu_ctrl_post_on();
+    advance(10);
+    off();
+    psu_ctrl_post_on();
+    advance(10);
+    assert(psu_ctrl_state() == PSU_STATE_STARTING);
+    assert(!psu_maintenance_begin());
+    gpio[7] = 1;
+    advance(0);
+    advance(99);
+    assert(psu_ctrl_state() == PSU_STATE_STARTING);
+    advance(1);
+    assert(psu_ctrl_state() == PSU_STATE_ON);
+    gpio[7] = 0;
+    advance(1);
+    gpio[7] = 1;
+    advance(60);
+    advance(110);
+    assert(psu_ctrl_state() == PSU_STATE_ON);
+    irq(NULL);
+    advance(1);
+    assert(psu_ctrl_alert() && psu_ctrl_take_int_event());
+    gpio[7] = 0;
+    advance(0);
+    advance(110);
+    assert(psu_ctrl_fault() == PSU_FAULT_PWR_OK_LOST);
+    off();
+    psu_ctrl_post_off();
+    advance(1);
+    assert(psu_ctrl_state() == PSU_STATE_FAULT);
+    psu_ctrl_post_clear_faults();
+    psu_ctrl_post_on();
+    advance(1);
+    assert(psu_ctrl_state() == PSU_STATE_OFF);
+    off();
+    assert(psu_ctrl_request_on());
+    advance(3501);
+    assert(psu_ctrl_fault() == PSU_FAULT_START_TIMEOUT);
+    off();
+    psu_ctrl_clear_fault();
+    gpio[0] = 0;
+    advance(1);
+    advance(100);
+    assert(psu_ctrl_fault() == PSU_FAULT_AC_LOST);
+    off();
+    gpio[0] = 1;
+    advance(0);
+    advance(100);
+    psu_ctrl_clear_fault();
+    assert(psu_ctrl_request_on());
+    gpio[7] = 1;
+    advance(0);
+    advance(100);
+    psu_ctrl_report_output_lost();
+    off();
+    assert(psu_ctrl_fault() == PSU_FAULT_OUTPUT_LOST);
+    psu_ctrl_clear_fault();
+    assert(psu_ctrl_request_on());
+    advance(100);
+    pmbus_data_t pm;
+    telemetry_reset(&pm);
+    pm.online = true;
+    cfg.cond_count = 1;
+    cfg.cond_tasks[0] = (cond_task_t){.domain = CDOM_OUTPUT,
+                                      .quantity = CQUANT_POWER,
+                                      .compare = CCMP_LE,
+                                      .threshold = 10,
+                                      .minutes = 1,
+                                      .enabled = true};
+    sched_init();
+    sched_tick(1000, &pm, true);
+    advance(1);
+    assert(psu_ctrl_state() == PSU_STATE_ON);
+    pm.val[POUT] = 3;
+    sched_tick(32000, &pm, true);
+    pm.val[POUT] = NAN;
+    sched_tick(35000, &pm, true);
+    pm.val[POUT] = 5;
+    sched_tick(40000, &pm, true);
+    sched_tick(96000, &pm, true);
+    advance(1);
+    assert(psu_ctrl_state() == PSU_STATE_ON);
+    sched_tick(100000, &pm, true);
+    advance(1);
+    off();
+    cfg.cond_count = 0;
+    date = (struct tm){.tm_year = 126, .tm_hour = 23, .tm_wday = 1};
+    cfg.period_count = 1;
+    cfg.period_tasks[0] = (period_task_t){.id = 2,
+                                          .type = PTASK_PERIOD,
+                                          .repeat = PREPEAT_WEEKLY,
+                                          .weekdays = 2,
+                                          .start_hour = 23,
+                                          .end_hour = 2,
+                                          .enabled = true};
+    sched_tick(101000, &pm, false);
+    advance(10);
+    off();
+    clock_ready = true;
+    sched_tick(102000, &pm, false);
+    advance(10);
+    assert(psu_ctrl_state() == PSU_STATE_ON);
+    date.tm_hour = 2;
+    date.tm_wday = 2;
+    advance(70000);
+    sched_tick(171000, &pm, true);
+    advance(1);
+    off();
+    gpio[7] = 1;
+    advance(101);
+    assert(psu_ctrl_request_on());
+    advance(110);
+    psu_output_limit(1);
+    assert(psu_limit_seconds() == 60);
+    advance(59999);
+    psu_output_limit(1);
+    assert(psu_limit_seconds() == 1 && gpio[1]);
+    advance(1);
+    psu_output_limit(1);
+    assert(psu_limit_reached());
+    off();
+    advance(1);
+    off();
+    puts("PASS GPIO sequencing, debounce, interrupt, fault latch, OTA, condition timer, overnight schedule");
+}

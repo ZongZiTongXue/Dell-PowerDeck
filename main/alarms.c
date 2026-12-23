@@ -1,0 +1,123 @@
+#include "telemetry.h"
+#include <stddef.h>
+
+// PowerDeck codes are stable UI labels. Preserve the PSU's raw status separately.
+// Each group is eligible only if its summary flag is set, or the summary is unavailable.
+typedef struct {
+    uint16_t summary;
+    uint8_t reg, bit;
+    alarm_info_t info;
+} alarm_rule_t;
+
+static const alarm_rule_t rules[] = {
+    {0x2008, ST_INPUT, 0x80, {"P101", "AC 输入过压", "请检查交流供电"}},
+    {0x2008, ST_INPUT, 0x10, {"P102", "AC 输入欠压", "请检查交流供电"}},
+    {0x2008, ST_INPUT, 0x08, {"P103", "AC 输入不足", "输入不足以启动"}},
+    {0x2008, ST_INPUT, 0x04, {"P104", "输入过流", "请检查供电和负载"}},
+    {0x0004, ST_TEMP, 0x80, {"P201", "电源过温", "请检查风道和风扇"}},
+    {0x0004, ST_TEMP, 0x10, {"P202", "电源低温", "请检查工作环境"}},
+    {0x8020, ST_VOUT, 0x80, {"P301", "输出过压", "请检查采样线"}},
+    {0x8020, ST_VOUT, 0x10, {"P302", "输出欠压", "请检查采样和负载"}},
+    {0x8020, ST_VOUT, 0x04, {"P303", "启动电压超时", "请检查输出负载"}},
+    {0x4010, ST_IOUT, 0x40, {"P408", "过流低压关断", "请检查负载和短路"}},
+    {0x4010, ST_IOUT, 0x80, {"P401", "输出过流", "请检查负载和短路"}},
+    {0x4010, ST_IOUT, 0x02, {"P402", "输出功率超限", "请降低负载"}},
+    {0x4010, ST_IOUT, 0x10, {"P403", "输出欠流", "请检查负载"}},
+    {0x0400, ST_FANS, 0x80, {"P501", "风扇 1 故障", "请检查散热风道"}},
+    {0x0400, ST_FANS, 0x40, {"P502", "风扇 2 故障", "请检查散热风道"}},
+    {0x0002, ST_CML, 0x10, {"P601", "电源存储异常", "请检查电源状态"}},
+    {0x0002, ST_CML, 0x08, {"P602", "电源处理器异常", "请检查电源状态"}},
+    {0x0002, ST_CML, 0x20, {"P603", "通信校验失败", "请检查总线和协议"}},
+    {0x0004, ST_TEMP, 0x40, {"P203", "温度偏高", "请检查散热"}},
+    {0x0004, ST_TEMP, 0x20, {"P204", "温度偏低", "请检查工作环境"}},
+    {0x2008, ST_INPUT, 0x40, {"P105", "输入电压偏高", "请检查交流供电"}},
+    {0x2008, ST_INPUT, 0x20, {"P106", "输入电压偏低", "请检查交流供电"}},
+    {0x2008, ST_INPUT, 0x02, {"P107", "输入电流偏高", "请检查负载"}},
+    {0x2008, ST_INPUT, 0x01, {"P108", "输入功率偏高", "请检查负载"}},
+    {0x8020, ST_VOUT, 0x40, {"P304", "输出电压偏高", "请检查采样线"}},
+    {0x8020, ST_VOUT, 0x20, {"P305", "输出电压偏低", "请检查采样和负载"}},
+    {0x4010, ST_IOUT, 0x20, {"P404", "输出电流偏高", "请降低负载"}},
+    {0x4010, ST_IOUT, 0x01, {"P405", "输出功率偏高", "请降低负载"}},
+    {0x0400, ST_FANS, 0x20, {"P503", "风扇 1 告警", "请检查转速"}},
+    {0x0400, ST_FANS, 0x10, {"P504", "风扇 2 告警", "请检查转速"}},
+    {0x0002, ST_CML, 0x80, {"P604", "不支持的命令", "请核对扩展采样"}},
+    {0x0002, ST_CML, 0x40, {"P605", "通信数据错误", "请核对设备协议"}},
+    {0x0002, ST_CML, 0x02, {"P606", "总线通信异常", "请检查总线和协议"}},
+    {0x8020, ST_VOUT, 0x08, {"P306", "输出电压超限", "请核查电压设置"}},
+    {0x8020, ST_VOUT, 0x02, {"P307", "关断超时告警", "请查看高级诊断"}},
+    {0x8020, ST_VOUT, 0x01, {"P308", "电压跟踪异常", "请检查采样线"}},
+    {0x4010, ST_IOUT, 0x08, {"P406", "输出均流异常", "请检查均流连接"}},
+    {0x4010, ST_IOUT, 0x04, {"P407", "输出功率受限", "请检查负载"}},
+    // PMBus Part II, STATUS_OTHER, STATUS_FANS_1_2.
+    {0x0200, ST_OTHER, 0x20, {"P701", "输入 A 保护异常", "请交由专业检修"}},
+    {0x0200, ST_OTHER, 0x10, {"P702", "输入 B 保护异常", "请交由专业检修"}},
+    {0x0200, ST_OTHER, 0x08, {"P703", "输入 A 隔离异常", "请交由专业检修"}},
+    {0x0200, ST_OTHER, 0x04, {"P704", "输入 B 隔离异常", "请交由专业检修"}},
+    {0x0200, ST_OTHER, 0x02, {"P705", "输出隔离异常", "请交由专业检修"}},
+    {0x0400, ST_FANS, 0x02, {"P505", "风量异常", "请检查风道和风扇"}},
+    {0x0400, ST_FANS, 0x01, {"P506", "风量告警", "请检查风道和风扇"}},
+    {0x0400, ST_FANS, 0x0c, {"P507", "风扇转速被接管", "请检查风扇设置"}},
+    {0x0002, ST_CML, 0x01, {"P607", "存储或逻辑异常", "请查看高级诊断"}},
+};
+
+#define DETAIL_BASE 0x50000u
+#define RULE_COUNT (sizeof rules / sizeof *rules)
+
+uint32_t alarm_code(const pmbus_data_t *d, psu_fault_t fault, bool alert)
+{
+    if (fault) return 0x10000u | fault;
+    if (!d->online && d->polls >= 2) return 0x30000;
+    const int word = d->status_valid ? d->status_word : d->status[ST_BYTE];
+    if (word == 0xffff || (!d->status_valid && word == 0xff)) return 0x0100;
+    // OFF, PG# and BUSY are normal in standby. Some D495 units keep CML set
+    // for unsupported commands. Keep those in diagnostics unless PS_INT_L asserts.
+    unsigned flags = word >= 0 ? (unsigned)word : 0;
+    for (size_t i = 0; i < RULE_COUNT; ++i) {
+        const alarm_rule_t *r = rules + i;
+        int v = d->status[r->reg];
+        if (v <= 0 || v == 0xff || !(v & r->bit)) continue;
+        if (r->reg == ST_CML && !alert && !(r->bit & 0x39)) continue;
+        if (d->status_valid && !(flags & r->summary)) continue;
+        if (word >= 0 && !(r->summary & 0xff00) && !(flags & r->summary)) continue;
+        return DETAIL_BASE + i;
+    }
+    unsigned mask = flags & 0xF73Du;
+    if (mask) return mask;
+    if (alert) return 0x20000;
+    return 0;
+}
+
+alarm_info_t alarm_info(uint32_t code)
+{
+    if (code >= DETAIL_BASE && code - DETAIL_BASE < RULE_COUNT) return rules[code - DETAIL_BASE].info;
+    switch (code) {
+    case 0:
+        return (alarm_info_t){"", "", ""};
+    case 0x10000 | PSU_FAULT_START_TIMEOUT:
+        return (alarm_info_t){"E001", "启动超时", "请检查就绪信号"};
+    case 0x10000 | PSU_FAULT_PWR_OK_LOST:
+        return (alarm_info_t){"E002", "输出就绪中断", "请检查负载及信号"};
+    case 0x10000 | PSU_FAULT_AC_LOST:
+        return (alarm_info_t){"E003", "AC 输入异常", "请检查交流供电"};
+    case 0x10000 | PSU_FAULT_OUTPUT_LOST:
+        return (alarm_info_t){"E004", "输出丢失", "请检查采样和负载"};
+    case 0x20000:
+        return (alarm_info_t){"W001", "电源中断告警", "请查看高级诊断"};
+    case 0x30000:
+        return (alarm_info_t){"W002", "PMBus 离线", "请检查地址和接线"};
+    case 0x40000:
+        return (alarm_info_t){"E005", "配置存储异常", "请检查串口日志"};
+    }
+    if (code <= 0xffff) {
+        if (code & 0x08) return (alarm_info_t){"P102", "AC 输入欠压", "请检查交流供电"};
+        if (code & 0x20) return (alarm_info_t){"P301", "输出过压", "请检查采样线"};
+        if (code & 0x10) return (alarm_info_t){"P401", "输出过流", "请检查负载和短路"};
+        if (code & 0x04) return (alarm_info_t){"P200", "电源温度异常", "请检查散热"};
+        if (code & 0x2000) return (alarm_info_t){"P100", "AC 输入异常", "请检查交流供电"};
+        if (code & 0x8000) return (alarm_info_t){"P300", "输出电压异常", "请检查采样线"};
+        if (code & 0x4000) return (alarm_info_t){"P400", "电流或功率异常", "请检查负载"};
+        if (code & 0x0400) return (alarm_info_t){"P500", "风扇异常", "请检查转速和风道"};
+        if (code & 0x1000) return (alarm_info_t){"P700", "厂商专用告警", "请查看厂商状态字"};
+    }
+    return (alarm_info_t){"E999", "未知错误", "请导出诊断快照"};
+}

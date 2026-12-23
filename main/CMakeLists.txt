@@ -1,0 +1,39 @@
+idf_component_register(
+    SRCS
+        "app_main.c"
+        "psu_ctrl.c"
+        "button.c"
+        "startup.c"
+        "portal.c"
+        "access.c"
+        "pmbus.c"
+        "ui.c"
+        "screen.c"
+        "system_info.c"
+        "telemetry.c"
+        "alarms.c"
+        "settings.c"
+        "wifi_mgr.c"
+        "sched.c"
+        "trend.c"
+        "web.c"
+        "cjson/cJSON.c"
+    INCLUDE_DIRS "." "cjson"
+    EMBED_TXTFILES "www/index.html" "www/login.html" "www/style.css" "www/app.js" "www/samples.js"
+    REQUIRES
+        u8g2
+        esp_driver_gpio
+        esp_driver_i2c
+        esp_driver_tsens
+        esp_timer
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_server
+        nvs_flash
+        lwip
+        mbedtls
+        esp_hw_support
+        app_update
+        esp_app_format
+)

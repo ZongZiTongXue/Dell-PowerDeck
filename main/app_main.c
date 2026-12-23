@@ -1,0 +1,432 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "esp_idf_version.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "nvs_flash.h"
+
+#include "esp_app_desc.h"
+#include "board.h"
+#include "bus_guard.h"
+SemaphoreHandle_t deck_i2c;
+#include "button.h"
+#include "pmbus.h"
+#include "psu_ctrl.h"
+#include "sched.h"
+#include "settings.h"
+#include "ui.h"
+#include "web.h"
+#include "wifi_mgr.h"
+
+#define FW_VERSION (esp_app_get_description()->version)
+
+static const char *TAG = "deck";
+
+static button_t s_button;
+
+static i2c_master_bus_handle_t s_bus;
+
+static inline uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static esp_err_t i2c_bus_open(int sda, int scl, i2c_master_bus_handle_t *out)
+{
+    i2c_master_bus_config_t cfg = {
+        .i2c_port = BOARD_I2C_PORT,
+        .sda_io_num = (gpio_num_t)sda,
+        .scl_io_num = (gpio_num_t)scl,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    return i2c_new_master_bus(&cfg, out);
+}
+
+/* 9 SCL clocks + STOP: frees a slave still holding SDA low after an MCU reset. */
+static void i2c_bus_recover(int sda, int scl)
+{
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << sda) | (1ULL << scl),
+        .mode = GPIO_MODE_INPUT_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&io) != ESP_OK) {
+        return;
+    }
+    gpio_set_level((gpio_num_t)sda, 1);
+    gpio_set_level((gpio_num_t)scl, 1);
+    esp_rom_delay_us(10);
+    for (int i = 0; i < 9 && gpio_get_level((gpio_num_t)sda) == 0; i++) {
+        gpio_set_level((gpio_num_t)scl, 0);
+        esp_rom_delay_us(5);
+        gpio_set_level((gpio_num_t)scl, 1);
+        esp_rom_delay_us(5);
+    }
+    /* STOP: SDA rises while SCL is high */
+    gpio_set_level((gpio_num_t)scl, 0);
+    esp_rom_delay_us(5);
+    gpio_set_level((gpio_num_t)sda, 0);
+    esp_rom_delay_us(5);
+    gpio_set_level((gpio_num_t)scl, 1);
+    esp_rom_delay_us(5);
+    gpio_set_level((gpio_num_t)sda, 1);
+    esp_rom_delay_us(10);
+}
+
+static void i2c_bus_bringup(void)
+{
+    // Never drive PS_INT_L as a fallback I2C pin.
+    i2c_bus_recover(PIN_I2C_SDA, PIN_I2C_SCL);
+    esp_err_t err = i2c_bus_open(PIN_I2C_SDA, PIN_I2C_SCL, &s_bus);
+    if (err != ESP_OK) ESP_LOGE(TAG, "I2C unavailable: %s", esp_err_to_name(err));
+}
+
+static const char *reset_reason_str(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:
+        return "POWERON";
+    case ESP_RST_EXT:
+        return "EXT pin";
+    case ESP_RST_SW:
+        return "SW (esp_restart)";
+    case ESP_RST_PANIC:
+        return "PANIC";
+    case ESP_RST_INT_WDT:
+        return "INT_WDT";
+    case ESP_RST_TASK_WDT:
+        return "TASK_WDT";
+    case ESP_RST_WDT:
+        return "WDT";
+    case ESP_RST_DEEPSLEEP:
+        return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:
+        return "BROWNOUT";
+    case ESP_RST_USB:
+        return "USB";
+    case ESP_RST_JTAG:
+        return "JTAG";
+    case ESP_RST_PWR_GLITCH:
+        return "PWR_GLITCH";
+    case ESP_RST_CPU_LOCKUP:
+        return "CPU_LOCKUP";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+static void led_update(uint32_t now)
+{
+    bool on;
+    switch (psu_ctrl_state()) {
+    case PSU_STATE_ON:
+        on = true;
+        break;
+    case PSU_STATE_STARTING:
+        on = ((now / 100) & 1u) != 0; /* 5 Hz blink */
+        break;
+    case PSU_STATE_FAULT:
+        on = ((now / 250) & 1u) != 0; /* 2 Hz blink */
+        break;
+    case PSU_STATE_OFF:
+    default:
+        on = (now % 2000u) < 80u; /* short heartbeat every 2 s */
+        break;
+    }
+    gpio_set_level(PIN_STATUS_LED, (on == (BOARD_LED_ACTIVE_LEVEL != 0)) ? 1 : 0);
+}
+
+static void run_controller(deck_settings_t cfg);
+
+static bool run_startup(deck_settings_t cfg)
+{
+    startup_t boot = {.start = now_ms()};
+    screen_t s = {.cfg = cfg};
+    uint32_t frame = 0;
+    while (true) {
+        psu_ctrl_tick();
+        uint32_t now = now_ms();
+        system_info_tick(now);
+        bool pressed = gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL;
+        boot_phase_t phase = startup_step(&boot, now, pressed, cfg.self_test);
+        if (phase == BOOT_DONE) return !boot.cancelled && psu_ctrl_state() == PSU_STATE_OFF;
+        if (phase == BOOT_SAVED && !settings_factory_reset()) phase = BOOT_FAILED;
+        if (phase != s.boot || now - frame >= 60) {
+            frame = now;
+            s.boot = phase;
+            s.elapsed = now - boot.start;
+            s.progress = boot.progress;
+            s.state = psu_ctrl_state();
+            s.alarm = psu_ctrl_fault() ? 0x10000u | psu_ctrl_fault() : 0;
+            s.popup = s.alarm && phase < BOOT_RESET;
+            ui_submit(&s, 100);
+        }
+        if (phase == BOOT_SAVED) {
+            vTaskDelay(pdMS_TO_TICKS(750));
+            esp_restart();
+        }
+        if (phase == BOOT_FAILED) {
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            return false;
+        }
+        led_update(now);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+void app_main(void)
+{
+    ESP_LOGI(TAG, "==================================================");
+    ESP_LOGI(TAG, " Dell PowerDeck  fw %s", FW_VERSION);
+    ESP_LOGI(TAG, " ESP-IDF %s   target %s", IDF_VER, CONFIG_IDF_TARGET);
+    ESP_LOGI(TAG, " reset reason: %s", reset_reason_str(esp_reset_reason()));
+    ESP_LOGI(TAG, "==================================================");
+
+    setenv("TZ", "CST-8", 1);
+    tzset();
+
+    deck_i2c = xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(deck_i2c ? ESP_OK : ESP_ERR_NO_MEM);
+    esp_err_t err = nvs_flash_init();
+    if (err != ESP_OK) {
+        psu_ctrl_init();
+        ESP_LOGE(TAG, "NVS unavailable: %s. Outputs off, settings preserved for recovery",
+                 esp_err_to_name(err));
+        i2c_bus_bringup();
+        ui_start(s_bus);
+        screen_t failure = {
+            .state = PSU_STATE_FAULT, .popup = true, .alarm = 0x40000, .cfg.scroll_speed = 24};
+        ui_submit(&failure, 100);
+        return;
+    }
+
+    settings_init();
+    sched_init();
+
+    psu_ctrl_init(); /* safe default: PS_ON=0, PS_KILL=0 (PSU off) */
+    gpio_config_t btn = {
+        .pin_bit_mask = 1ULL << PIN_BOOT_BUTTON, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
+    ESP_ERROR_CHECK(gpio_config(&btn));
+
+    i2c_bus_bringup();
+    pmbus_prepare(s_bus);
+    ui_start(s_bus);
+    deck_settings_t cfg = deck_get();
+    system_info_init();
+    bool allow_start = run_startup(cfg);
+    s_button.blocked = true; // Require a stable release before accepting any operating gesture.
+    s_button.changed = now_ms();
+    if (pmbus_start() != ESP_OK) ESP_LOGE(TAG, "PMBus task unavailable");
+    wifi_mgr_start();
+    if (settings_get()->wifi_enabled || settings_get()->ap_enabled) web_start();
+    if (allow_start && settings_get()->auto_power_on) psu_ctrl_post_on();
+    run_controller(cfg);
+}
+
+static void select_page(screen_t *s, int page, uint32_t now, uint32_t *since)
+{
+    s->page = (uint8_t)(page % PAGE_COUNT);
+    *since = now;
+}
+
+static void key_action(screen_t *s, int action, uint32_t now, uint32_t *since)
+{
+    int page = s->page;
+    switch (action) {
+    case KEY_NEXT:
+        page = screen_step(s, 1);
+        break;
+    case KEY_PREV:
+        page = screen_step(s, -1);
+        break;
+    case KEY_STYLE:
+        if (settings_lock()) {
+            deck_settings_t cfg = deck_get();
+            cfg.style = (cfg.style + 1) % STYLE_COUNT;
+            if (deck_save(&cfg)) s->cfg = cfg;
+            settings_unlock();
+        }
+        break;
+    case KEY_HOME:
+        page = PAGE_HOME;
+        break;
+    case KEY_INPUT:
+        page = PAGE_INPUT;
+        break;
+    case KEY_OUTPUT:
+        page = PAGE_OUTPUT;
+        break;
+    case KEY_SYSTEM:
+        page = PAGE_SYSTEM;
+        break;
+    case KEY_ABOUT:
+        page = PAGE_ABOUT;
+        break;
+    case KEY_VOLTAGE:
+        page = PAGE_VOLTAGE;
+        break;
+    case KEY_STATUS:
+        page = PAGE_STATUS;
+        break;
+    case KEY_NET:
+        page = PAGE_NET;
+        break;
+    default:
+        return;
+    }
+    select_page(s, page, now, since);
+}
+
+static void run_controller(deck_settings_t cfg)
+{
+    screen_t s = {.cfg = cfg, .page = cfg.start_page};
+    strlcpy(s.ssid, wifi_mgr_ssid(), sizeof(s.ssid));
+    uint32_t activity = now_ms(), since = activity, last_frame = 0, missing = 0;
+    bool suspect = false;
+    uint8_t prev_brightness = settings_get()->brightness;
+    psu_state_t press_state = PSU_STATE_OFF;
+    uint32_t press_alarm = 0;
+    uint16_t press_ms = cfg.hold_ms;
+    bool press_cancelled = false;
+    for (;;) {
+        psu_ctrl_tick();
+        if (psu_ctrl_take_int_event()) pmbus_refresh();
+        uint32_t now = now_ms();
+        pmbus_snapshot(&s.pm);
+        if (psu_ctrl_state() == PSU_STATE_ON && output_missing(&s.pm)) {
+            if (!suspect) {
+                suspect = true;
+                missing = now;
+            }
+            // Require a new confirming measurement, never extrapolate from a stalled poll.
+            if (now - missing >= 3000 && (int32_t)(s.pm.sampled_ms - missing) >= 3000)
+                psu_ctrl_report_output_lost();
+        } else
+            suspect = false;
+        cfg = deck_get();
+        psu_output_limit(cfg.max_minutes);
+        if (s.state != psu_ctrl_state() || s.updating != psu_maintenance() || cfg.saver_s != s.cfg.saver_s ||
+            cfg.saver_mode != s.cfg.saver_mode)
+            activity = now;
+        s.state = psu_ctrl_state();
+        s.updating = psu_maintenance();
+        if (cfg.start_page != s.cfg.start_page || cfg.style != s.cfg.style) {
+            select_page(&s, cfg.start_page != s.cfg.start_page ? cfg.start_page : s.page, now, &since);
+            activity = now;
+        }
+        s.cfg = cfg;
+        s.order = page_order_get();
+        uint8_t level = settings_get()->brightness;
+        int jump = ui_view(&level);
+        if (jump >= 0 && !s.updating && !s.popup) {
+            select_page(&s, jump, now, &since);
+            activity = now;
+        }
+        uint32_t alarm = alarm_code(&s.pm, psu_ctrl_fault(), psu_ctrl_alert());
+        bool alarm_changed = s.alarm != alarm;
+        if (alarm_changed) {
+            // A pending tap from the normal page must not acknowledge a new fault.
+            s_button.clicks = 0;
+            if (s_button.down || s_button.raw) {
+                s_button.blocked = true;
+            }
+            s.alarm = alarm;
+            s.popup = alarm != 0;
+            since = activity = now;
+        }
+        bool pressed = gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL;
+        if (s.saver && pressed) {
+            activity = since = now;
+            s.saver = 0;
+            s_button = (button_t){.blocked = true, .raw = true, .changed = now};
+        }
+        bool was_down = s_button.down;
+        button_event_t ev = button_update(&s_button, pressed, now, cfg.hold_ms);
+        if (!was_down && s_button.down) {
+            press_state = s.state;
+            press_ms = cfg.hold_ms;
+            press_alarm = alarm;
+            press_cancelled = s.updating;
+        }
+        if (s_button.down &&
+            (s.state != press_state || alarm != press_alarm || s.updating || press_ms != cfg.hold_ms))
+            press_cancelled = true;
+        s.hold = press_cancelled ? 0 : button_progress(&s_button, now, cfg.hold_ms);
+        if (s_button.down) activity = now;
+        if (ev && !s.updating && !alarm_changed) {
+            activity = now;
+            if (ev == BTN_HOLD && !press_cancelled) {
+                if (s.state == PSU_STATE_ON || s.state == PSU_STATE_STARTING)
+                    psu_ctrl_request_off();
+                else if (s.state == PSU_STATE_FAULT || (s.popup && alarm)) {
+                    psu_ctrl_clear_fault();
+                    if (s.pm.online) pmbus_clear_faults();
+                    // A present AC interruption will immediately re-latch. Keep its prompt visible.
+                    s.popup = alarm == (0x10000 | PSU_FAULT_AC_LOST) && !psu_ctrl_ac_ok();
+                } else
+                    psu_ctrl_request_on();
+            } else if (ev != BTN_HOLD && s.popup) {
+                s.popup = false;
+                if (ev == BTN_DOUBLE || s.state == PSU_STATE_FAULT) select_page(&s, PAGE_STATUS, now, &since);
+            } else if (ev != BTN_HOLD) {
+                key_action(&s,
+                           ev == BTN_CLICK    ? cfg.click
+                           : ev == BTN_DOUBLE ? cfg.double_click
+                                              : cfg.triple_click,
+                           now, &since);
+            }
+        }
+        if (cfg.cycle_s && !s.saver && !s.popup && !s_button.down && !s_button.clicks &&
+            now - since >= cfg.cycle_s * 1000u)
+            select_page(&s, screen_step(&s, 1), now, &since);
+        sched_tick(now, &s.pm, s.state == PSU_STATE_ON);
+        if (alarm_changed || now - last_frame >= 100) {
+            last_frame = now;
+            system_info_tick(now);
+            s.sys = system_info_get();
+            s.elapsed = now - since;
+            s.ac_ok = psu_ctrl_ac_ok();
+            s.pwr_ok = psu_ctrl_pwr_ok();
+            wifi_status_t wifi;
+            wifi_mgr_get_status(&wifi);
+            strlcpy(s.sta_ip, wifi.sta_ip, sizeof s.sta_ip);
+            strlcpy(s.ap_ip, wifi.ap_ip, sizeof s.ap_ip);
+            ui_current(s.page);
+            if (level != prev_brightness) {
+                activity = now;
+                prev_brightness = level;
+            }
+            s.idle_ms = now - activity;
+            s.saver = s.state == PSU_STATE_OFF && !s.updating && !s.alarm && !s_button.down &&
+                              !s_button.clicks && cfg.saver_s && s.idle_ms >= cfg.saver_s * 1000u
+                          ? cfg.saver_mode
+                          : 0;
+            if (s.saver) {
+                s.idle_ms -= cfg.saver_s * 1000u;
+                // The zzZ saver remains visible at low brightness. Only the explicit
+                // “关闭显示” mode powers down the OLED panel.
+                level = s.saver == 1 ? 8 : 0;
+            }
+            if (s.popup && level < 35) level = 35;
+            if (!s.popup && !s.updating && cfg.dim_s && now - activity >= cfg.dim_s * 1000u && level > 8)
+                level = 8;
+            ui_submit(&s, level);
+        }
+        led_update(now);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}

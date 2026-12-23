@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>登录 · PowerDeck</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="icon" href="data:," />
+  </head>
+  <body class="login">
+    <article class="panel">
+      <div class="row">
+        <i class="loginMark"
+          ><svg viewBox="0 0 24 24" stroke="white" fill="none" stroke-width="2" stroke-linecap="round">
+            <path d="M12 2v10M6 5a9 9 0 1 0 12 0" /></svg></i
+        ><b>PowerDeck</b>
+      </div>
+      <h1>登录控制台</h1>
+      <p>输入这台设备的后台密码。</p>
+      <form>
+        <label
+          >后台密码<input type="password" required maxlength="64" autocomplete="current-password" autofocus
+        /></label>
+        <div class="row spread"><span role="alert"></span><button class="primary">登录</button></div>
+      </form>
+    </article>
+    <script>
+      const form = document.querySelector('form'),
+        message = document.querySelector('[role=alert]'),
+        button = document.querySelector('button');
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        button.disabled = true;
+        message.textContent = '正在验证…';
+        try {
+          const r = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-PowerDeck': '1' },
+            body: JSON.stringify({ password: form.elements[0].value }),
+          });
+          const v = await r.json();
+          if (v.ok) {
+            location.reload();
+            return;
+          }
+          message.textContent = v.error || '请重试';
+        } catch {
+          message.textContent = '连接失败，请重试';
+        } finally {
+          button.disabled = false;
+        }
+      };
+    </script>
+  </body>
+</html>

@@ -1,0 +1,624 @@
+#include "screen.h"
+#include <stdio.h>
+#include <string.h>
+
+// SSD1306 dual-color panel. The physical boundary is between rows 15 and 16.
+#define TINY u8g2_font_6x10_tf
+#define BODY u8g2_font_wqy12_t_gb2312b
+#define LABEL u8g2_font_wqy15_t_gb2312b
+#define LARGE u8g2_font_helvB18_tf
+#define XL u8g2_font_helvB24_tf
+static const char *const states[] = {"待机", "启动", "运行", "故障"};
+// IDs are persisted in NVS. Navigation order is deliberately independent of them.
+static const char *const titles[] = {"总览", "能效", "散热", "诊断", "设备", "网络",
+                                     "输入", "输出", "系统", "关于", "电压"};
+
+static unsigned position(const screen_t *s)
+{
+    for (unsigned i = 0; i < PAGE_COUNT; ++i)
+        if (s->order.ids[i] == s->page) return i;
+    return 0;
+}
+
+uint8_t screen_step(const screen_t *s, int dir)
+{
+    return s->order.ids[(position(s) + PAGE_COUNT + (dir < 0 ? -1 : 1)) % PAGE_COUNT];
+}
+
+// Clip instead of truncating the string. u8g2's 16-bit coordinates wrap negative x.
+static void line_band(u8g2_t *g, const screen_t *s, int x, int w, int y, const char *str, int align, int top,
+                      int bottom)
+{
+    int diff = (int)u8g2_GetUTF8Width(g, str) - w;
+    int dx = diff * align / 2;
+    if (diff > 0) {
+        uint32_t px = (s->elapsed % 3600000u) * s->cfg.scroll_speed / 1000u;
+        int pause = s->cfg.scroll_speed;
+        int half = pause + diff;
+        int t = (int)(px % (2 * half));
+        dx = t < pause ? 0 : t < half ? t - pause : t < half + pause ? diff : 2 * half - t;
+    }
+    u8g2_SetClipWindow(g, x, top, x + w, bottom);
+    u8g2_DrawUTF8(g, x - dx, y, str);
+    u8g2_SetMaxClipWindow(g);
+}
+
+static void line(u8g2_t *g, const screen_t *s, int x, int w, int y, const char *str, int align)
+{
+    line_band(g, s, x, w, y, str, align, y < 16 ? 0 : 16, y < 16 ? 16 : 64);
+}
+
+static void number(char *out, float v, int dec, const char *unit)
+{
+    if (!isfinite(v))
+        snprintf(out, 32, "--%s", unit);
+    else
+        snprintf(out, 32, "%.*f%s", dec, (double)v, unit);
+}
+
+// Ten-bit rows, one pictogram per page. The same glyphs work in both polarities.
+static void icon(u8g2_t *g, uint8_t page, int x, int y)
+{
+    static const uint16_t glyphs[][10] = {
+        [PAGE_HOME] = {0x3cf, 0x249, 0x249, 0x3cf, 0, 0, 0x3cf, 0x249, 0x249, 0x3cf},
+        [PAGE_INPUT] = {0x084, 0x084, 0x084, 0x1fe, 0x102, 0x102, 0x084, 0x078, 0x030, 0x030},
+        [PAGE_OUTPUT] = {0x3c0, 0x210, 0x208, 0x204, 0x2fe, 0x204, 0x208, 0x210, 0x200, 0x3c0},
+        [PAGE_ENERGY] = {0x006, 0x006, 0x006, 0x036, 0x036, 0x036, 0x1b6, 0x1b6, 0x000, 0x3ff},
+        [PAGE_THERMAL] = {0x070, 0x088, 0x08b, 0x0a8, 0x0ab, 0x0a8, 0x124, 0x174, 0x104, 0x0f8},
+        [PAGE_STATUS] = {0, 0x020, 0x020, 0x050, 0x050, 0x38b, 0x00a, 0x004, 0x004, 0},
+        [PAGE_ID] = {0, 0x3ff, 0x201, 0x2cd, 0x2c1, 0x21d, 0x2c1, 0x201, 0x3ff, 0},
+        [PAGE_NET] = {0, 0x078, 0x186, 0x201, 0x078, 0x084, 0, 0x030, 0x030, 0},
+        [PAGE_SYSTEM] = {0x054, 0x1fe, 0x303, 0x132, 0x333, 0x132, 0x303, 0x102, 0x1fe, 0x0a8},
+        [PAGE_ABOUT] = {0x030, 0x030, 0, 0x070, 0x030, 0x030, 0x030, 0x030, 0x078, 0x078},
+        [PAGE_VOLTAGE] = {0x303, 0x303, 0x303, 0x186, 0x186, 0x186, 0x0cc, 0x0cc, 0x078, 0x030},
+        [PAGE_COUNT + STYLE_METER] = {0x078, 0x186, 0x201, 0x209, 0x211, 0x221, 0x231, 0x102, 0x0fc, 0},
+        [PAGE_COUNT + STYLE_PIXEL] = {0x078, 0x1fe, 0x102, 0x102, 0x17a, 0x102, 0x17a, 0x102, 0x17a, 0x1fe},
+        [PAGE_COUNT + STYLE_MATRIX] = {0x333, 0x333, 0, 0, 0x333, 0x333, 0, 0, 0x333, 0x333},
+        [PAGE_COUNT + STYLE_FLOW] = {0, 0x3ff, 0x3ff, 0, 0x3f0, 0x3f0, 0, 0x3fc, 0x3fc, 0},
+    };
+    for (int j = 0; j < 10; j++)
+        for (int i = 0; i < 10; i++)
+            if (glyphs[page][j] & (0x200 >> i)) u8g2_DrawPixel(g, x + i, y + j);
+}
+
+static void symbol(u8g2_t *g, const screen_t *s, int x)
+{
+    uint8_t id = s->page;
+    if (id == PAGE_HOME && s->cfg.style != STYLE_SPLIT && s->cfg.style != STYLE_WINDOW)
+        id = PAGE_COUNT + s->cfg.style;
+    icon(g, id, x, 3);
+}
+
+static void voltage(char *out, const pmbus_data_t *d, const char *unit)
+{
+    if (d->vout_estimated && isfinite(d->val[VOUT]))
+        snprintf(out, 32, "~%.2f%s", (double)d->val[VOUT], unit);
+    else
+        number(out, d->val[VOUT], 2, unit);
+}
+
+static void badge(u8g2_t *g, const screen_t *s)
+{
+    u8g2_DrawRBox(g, 95, 1, 33, 14, 2);
+    u8g2_SetDrawColor(g, 0);
+    u8g2_SetFont(g, BODY);
+    line(g, s, 95, 33, 12, states[s->state], 1);
+    u8g2_SetDrawColor(g, 1);
+}
+
+static void window_header(u8g2_t *g, const screen_t *s)
+{
+    u8g2_DrawBox(g, 0, 1, 128, 14);
+    u8g2_SetDrawColor(g, 0);
+    if (s->page == PAGE_HOME) {
+        u8g2_DrawFrame(g, 3, 4, 10, 8);
+        u8g2_DrawHLine(g, 4, 6, 8);
+        u8g2_SetFont(g, TINY);
+        u8g2_DrawStr(g, 17, 11, "POWER.EXE");
+    } else {
+        symbol(g, s, 3);
+        u8g2_SetFont(g, BODY);
+        line(g, s, 17, 28, 12, titles[s->page], 0);
+        char page[12];
+        if (s->alarm)
+            snprintf(page, sizeof page, "%s", alarm_info(s->alarm).id);
+        else
+            snprintf(page, sizeof page, "%02u/%02d", position(s) + 1, PAGE_COUNT);
+        u8g2_SetFont(g, TINY);
+        u8g2_DrawStr(g, 53, 11, page);
+    }
+    // The box and close glyph both span rows 5..11. Their midpoint is row 8.
+    u8g2_DrawHLine(g, 93, 8, 7);
+    u8g2_DrawFrame(g, 104, 5, 7, 7);
+    u8g2_DrawLine(g, 116, 5, 122, 11);
+    u8g2_DrawLine(g, 122, 5, 116, 11);
+    u8g2_SetDrawColor(g, 1);
+    u8g2_DrawFrame(g, 0, 16, 125, 46);
+    u8g2_DrawHLine(g, 3, 63, 125);
+    u8g2_DrawVLine(g, 126, 19, 45);
+}
+
+static void header(u8g2_t *g, const screen_t *s, const char *title)
+{
+    int style = s->cfg.style;
+    if (style == STYLE_WINDOW && !s->updating) {
+        window_header(g, s);
+        return;
+    }
+    if (style == STYLE_PIXEL) {
+        u8g2_DrawBox(g, 0, 1, 14, 14);
+        u8g2_SetDrawColor(g, 0);
+    }
+    symbol(g, s, 2);
+    u8g2_SetDrawColor(g, 1);
+    u8g2_SetFont(g, BODY);
+    line(g, s, 17, 37, 12, title, 0);
+    unsigned n = position(s) + 1;
+    if (style == STYLE_FLOW || style == STYLE_PIXEL) {
+        for (unsigned i = 0; i < PAGE_COUNT; i++) {
+            int x = 48 + 4 * i;
+            if (i + 1 == n)
+                u8g2_DrawBox(g, x, 4, 3, 8);
+            else
+                u8g2_DrawBox(g, x, 7, 2, 2);
+        }
+    } else {
+        char b[12];
+        snprintf(b, sizeof b, "%02u/%02d", n, PAGE_COUNT);
+        u8g2_SetFont(g, TINY);
+        u8g2_DrawStr(g, 55, 11, b);
+        if (style == STYLE_MATRIX) u8g2_DrawFrame(g, 51, 1, 37, 14);
+        if (style == STYLE_METER) u8g2_DrawHLine(g, 55, 14, 30 * n / PAGE_COUNT);
+    }
+    badge(g, s);
+}
+
+static void io_header(u8g2_t *g, const screen_t *s)
+{
+    u8g2_SetFont(g, BODY);
+    symbol(g, s, 1);
+    u8g2_DrawUTF8(g, 14, 12, "输入");
+    u8g2_DrawHLine(g, 44, 7, 12);
+    u8g2_DrawLine(g, 52, 4, 55, 7);
+    u8g2_DrawLine(g, 52, 10, 55, 7);
+    u8g2_DrawUTF8(g, 66, 12, "输出");
+    badge(g, s);
+}
+
+static void split(u8g2_t *g, const screen_t *s)
+{
+    io_header(g, s);
+    u8g2_DrawVLine(g, 63, 18, 44);
+    const int ids[] = {VIN, IIN, PIN_W, VOUT, IOUT, POUT};
+    const char *units[] = {"V", "A", "W"};
+    for (int i = 0; i < 6; ++i) {
+        int x = i < 3 ? 0 : 66, row = i % 3;
+        char buf[32];
+        if (ids[i] == VOUT)
+            voltage(buf, &s->pm, "");
+        else
+            number(buf, s->pm.val[ids[i]], i == 0 || row == 2 ? 1 : 2, "");
+        u8g2_SetFont(g, LABEL);
+        if (u8g2_GetUTF8Width(g, buf) > 49) u8g2_SetFont(g, BODY);
+        line(g, s, x, 49, 29 + 16 * row, buf, 2);
+        u8g2_SetFont(g, TINY);
+        u8g2_DrawStr(g, x + 53, 29 + 16 * row, units[row]);
+    }
+}
+
+static void meter(u8g2_t *g, const screen_t *s)
+{
+    header(g, s, "输出");
+    char v[32], a[32], p[32];
+    number(p, s->pm.val[POUT], 1, "");
+    voltage(v, &s->pm, " V");
+    number(a, s->pm.val[IOUT], 2, " A");
+    u8g2_SetFont(g, XL);
+    if (u8g2_GetUTF8Width(g, p) > 97) u8g2_SetFont(g, LARGE);
+    line_band(g, s, 1, 97, 43, p, 2, 17, 46);
+    u8g2_SetFont(g, LABEL);
+    u8g2_DrawStr(g, 104, 43, "W");
+    u8g2_DrawHLine(g, 1, 47, 126);
+    u8g2_SetFont(g, BODY);
+    line_band(g, s, 0, 62, 60, v, 1, 49, 64);
+    line_band(g, s, 66, 62, 60, a, 1, 49, 64);
+}
+
+static void window(u8g2_t *g, const screen_t *s)
+{
+    char p[32], v[32], a[32];
+    number(p, s->pm.val[POUT], 1, " W");
+    voltage(v, &s->pm, "V");
+    number(a, s->pm.val[IOUT], 2, "A");
+    window_header(g, s);
+    u8g2_SetFont(g, BODY);
+    line(g, s, 4, 28, 34, states[s->state], 1);
+    u8g2_SetFont(g, LABEL);
+    line(g, s, 34, 85, 35, p, 1);
+    u8g2_DrawHLine(g, 4, 40, 117);
+    u8g2_DrawVLine(g, 62, 43, 14);
+    u8g2_SetFont(g, BODY);
+    line(g, s, 3, 57, 54, v, 1);
+    line(g, s, 65, 57, 54, a, 1);
+}
+
+static void pixel(u8g2_t *g, const screen_t *s)
+{
+    header(g, s, "负载");
+    // Original 12x12 power cell, drawn on a 2-pixel grid.
+    static const uint16_t cell[] = {0x1F8, 0x108, 0x7FE, 0xC03, 0x843, 0x8C1,
+                                    0x9F9, 0x831, 0x861, 0xC03, 0x7FE, 0x000};
+    for (int y = 0; y < 12; ++y)
+        for (int x = 0; x < 12; ++x)
+            if (cell[y] & (1u << (11 - x))) u8g2_DrawBox(g, 2 + 2 * x, 19 + 2 * y, 2, 2);
+    char p[32], v[32];
+    number(p, s->pm.val[POUT], 0, "W");
+    float load = s->pm.load;
+    u8g2_SetFont(g, LARGE);
+    line(g, s, 29, 98, 39, p, 1);
+    voltage(v, &s->pm, "V");
+    u8g2_SetFont(g, BODY);
+    line(g, s, 0, 59, 58, v, 1);
+    if (isfinite(load)) {
+        if (load > 0 && load < 1)
+            strcpy(p, "<1%");
+        else
+            number(p, load, 0, "%");
+        u8g2_SetFont(g, TINY);
+        line(g, s, 100, 28, 57, p, 2);
+        for (int i = 0; i < 8; ++i) {
+            int x = 60 + 5 * i;
+            if (i < (int)roundf(fminf(1, load / 100) * 8))
+                u8g2_DrawBox(g, x, 48, 4, 12);
+            else
+                u8g2_DrawFrame(g, x, 48, 4, 12);
+        }
+    } else {
+        number(p, s->pm.val[IOUT], 2, " A");
+        line(g, s, 65, 62, 58, p, 1);
+    }
+}
+
+static void matrix(u8g2_t *g, const screen_t *s)
+{
+    io_header(g, s);
+    u8g2_DrawVLine(g, 63, 17, 34);
+    u8g2_DrawHLine(g, 0, 51, 128);
+    const int ids[] = {VIN, IIN, PIN_W, VOUT, IOUT, POUT};
+    const char *units[] = {"V", "A", "W"};
+    char b[32];
+    u8g2_SetFont(g, TINY);
+    for (int i = 0; i < 6; i++) {
+        int y = 25 + i % 3 * 11;
+        int x = i < 3 ? 1 : 66;
+        if (ids[i] == VOUT)
+            voltage(b, &s->pm, "");
+        else
+            number(b, s->pm.val[ids[i]], i % 3 == 1 ? 2 : 1, "");
+        line(g, s, x, 46, y, b, 2);
+        u8g2_DrawStr(g, x + 51, y, units[i % 3]);
+    }
+    for (int i = 0; i < 3; i++) {
+        char temp[32];
+        number(temp, s->pm.val[TEMP1 + i], 0, "°C");
+        snprintf(b, sizeof b, "T%d", i + 1);
+        u8g2_DrawStr(g, 43 * i + 1, 62, b);
+        line(g, s, 43 * i + 15, 26, 62, temp, 0);
+    }
+}
+
+static void flow(u8g2_t *g, const screen_t *s)
+{
+    header(g, s, "功率");
+    const pmbus_data_t *d = &s->pm;
+    float base = fmaxf(d->val[PIN_W], d->val[POUT]);
+    char b[32];
+    for (int i = 0; i < 2; i++) {
+        const float p = d->val[i ? POUT : PIN_W];
+        int y = 18 + 16 * i;
+        u8g2_SetFont(g, TINY);
+        u8g2_DrawStr(g, 0, y + 9, i ? "OUT" : "IN");
+        u8g2_DrawRFrame(g, 21, y, 55, 11, 2);
+        if (base > 0 && p > 0) {
+            int width = (int)roundf(51 * p / base);
+            if (width > 0) u8g2_DrawBox(g, 23, y + 2, width, 7);
+        }
+        number(b, p, 1, "W");
+        u8g2_SetFont(g, BODY);
+        line(g, s, 78, 50, y + 10, b, 2);
+    }
+    voltage(b, d, "V");
+    line(g, s, 0, 60, 61, b, 1);
+    u8g2_DrawVLine(g, 63, 50, 12);
+    number(b, d->efficiency, 1, "%");
+    line(g, s, 66, 62, 61, b, 1);
+}
+
+static void pair(u8g2_t *g, const screen_t *s, int row, const char *label, const char *value)
+{
+    int y = 29 + row * 16, x = 1, sep = 43, right = 127;
+    u8g2_SetFont(g, BODY);
+    switch (s->cfg.style) {
+    case STYLE_WINDOW:
+        y = 29 + 14 * row;
+        x = 4;
+        right = 121;
+        sep = 46;
+        if (!row) u8g2_DrawVLine(g, 43, 20, 38);
+        break;
+    case STYLE_PIXEL:
+        x = 10;
+        sep = 49;
+        u8g2_DrawBox(g, 0, y - 8, 3, 8);
+        u8g2_DrawBox(g, 3, y - 6, 3, 4);
+        break;
+    case STYLE_METER:
+        // Leave a blank pixel on either side of each separator.
+        break;
+    case STYLE_MATRIX:
+        u8g2_DrawBox(g, 0, y - 12, 40, 15);
+        u8g2_SetDrawColor(g, 0);
+        break;
+    case STYLE_FLOW:
+        u8g2_DrawRFrame(g, 0, y - 12, 41, 15, 3);
+        x = 3;
+        break;
+    default:
+        if (!row) u8g2_DrawVLine(g, 40, 18, 44);
+    }
+    // In a 14/16-pixel row, a 15-pixel font can obscure the adjacent frame or divider.
+    // Use the same 12-pixel baseline for Latin, Chinese and mixed status strings.
+    int align = s->cfg.style == STYLE_MATRIX || s->cfg.style == STYLE_FLOW ? 1 : 0;
+    line_band(g, s, x, 37, y, label, align, y - 11, y + 2);
+    u8g2_SetDrawColor(g, 1);
+    line_band(g, s, sep, right - sep, y, value[0] ? value : "--", 2, y - 11, y + 2);
+    if (row && s->cfg.style == STYLE_METER) u8g2_DrawHLine(g, 0, y - 13, 128);
+}
+
+static void details(u8g2_t *g, const screen_t *s)
+{
+    const pmbus_data_t *d = &s->pm;
+    header(g, s, titles[s->page]);
+    char b[64], a[32], c[32];
+    switch (s->page) {
+    case PAGE_INPUT:
+    case PAGE_OUTPUT: {
+        bool output = s->page == PAGE_OUTPUT;
+        if (output)
+            voltage(b, d, " V");
+        else
+            number(b, d->val[VIN], 1, " V");
+        pair(g, s, 0, "电压", b);
+        number(b, d->val[output ? IOUT : IIN], 2, " A");
+        pair(g, s, 1, "电流", b);
+        number(b, d->val[output ? POUT : PIN_W], 1, " W");
+        pair(g, s, 2, "功率", b);
+        break;
+    }
+    case PAGE_VOLTAGE:
+        number(b, d->val[VIN], 1, " V");
+        pair(g, s, 0, "输入", b);
+        voltage(b, d, " V");
+        pair(g, s, 1, "输出", b);
+        pair(g, s, 2, "来源", voltage_note(d));
+        break;
+    case PAGE_SYSTEM: {
+        unsigned sec = s->sys.uptime;
+        snprintf(b, sizeof b, "%ud %02u:%02u:%02u", sec / 86400, sec / 3600 % 24, sec / 60 % 60, sec % 60);
+        pair(g, s, 0, "运行", sec < 86400 ? b + 3 : b);
+        number(b, s->sys.chip_temp, 1, "℃");
+        pair(g, s, 1, "芯温", b);
+        snprintf(b, sizeof b, "%lu KiB", (unsigned long)(s->sys.free_heap / 1024));
+        pair(g, s, 2, "空闲", b);
+        break;
+    }
+    case PAGE_ABOUT:
+        pair(g, s, 0, "版本", s->sys.version);
+        pair(g, s, 1, "构建", s->sys.date);
+        pair(g, s, 2, "芯片", s->sys.chip);
+        break;
+    case PAGE_ENERGY:
+        number(b, d->efficiency, 1, " %");
+        pair(g, s, 0, "效率", b);
+        number(b, d->peak, 1, " W");
+        pair(g, s, 1, "峰值", b);
+        number(b, (float)d->energy_wh, 2, " Wh");
+        pair(g, s, 2, "电量", b);
+        break;
+    case PAGE_THERMAL:
+        number(a, d->val[TEMP1], 1, "");
+        number(c, d->val[TEMP2], 1, "");
+        snprintf(b, sizeof b, "%.24s/%.24s℃", a, c);
+        pair(g, s, 0, "T1/2", b);
+        number(b, d->val[TEMP3], 1, "℃");
+        pair(g, s, 1, "T3", b);
+        number(a, d->val[FAN1], 0, "");
+        number(c, d->val[FAN2], 0, "");
+        if (isfinite(d->val[FAN2]))
+            snprintf(b, sizeof b, "%.24s / %.24s", a, c);
+        else
+            snprintf(b, sizeof b, "%s RPM", a);
+        pair(g, s, 2, "风扇", b);
+        break;
+    case PAGE_STATUS:
+        snprintf(b, sizeof b, "AC %s PG %s", s->ac_ok ? "OK" : "NG", s->pwr_ok ? "OK" : "--");
+        pair(g, s, 0, "信号", b);
+        snprintf(b, sizeof b, "0x%02X  %s", d->address, d->online ? "在线" : "离线");
+        pair(g, s, 1, "总线", b);
+        if (s->alarm) {
+            alarm_info_t info = alarm_info(s->alarm);
+            snprintf(b, sizeof b, "%s %s", info.id, info.reason);
+            pair(g, s, 2, "代码", b);
+        } else {
+            if (d->status_valid)
+                snprintf(b, sizeof b, "0x%04X", d->status_word);
+            else
+                strcpy(b, "--");
+            pair(g, s, 2, "状态字", b);
+        }
+        break;
+    case PAGE_ID:
+        pair(g, s, 0, "厂商", d->mfr_id);
+        pair(g, s, 1, "型号", d->mfr_model);
+        pair(g, s, 2, "序列号", d->mfr_serial);
+        break;
+    case PAGE_NET:
+        pair(g, s, 0, "热点", s->ssid);
+        pair(g, s, 1, "AP", s->ap_ip);
+        pair(g, s, 2, "STA", s->sta_ip);
+        break;
+    }
+}
+
+static void dialog(u8g2_t *g, const screen_t *s)
+{
+    bool fault = s->state == PSU_STATE_FAULT;
+    alarm_info_t info = alarm_info(s->alarm);
+    bool visible = ((s->elapsed / 450u) & 1u) == 0;
+    if (visible) {
+        u8g2_DrawRBox(g, 0, 0, 128, 15, 2);
+        u8g2_SetDrawColor(g, 0);
+        u8g2_SetFont(g, BODY);
+        line(g, s, 1, 93, 12, info.reason, 1);
+        u8g2_DrawVLine(g, 95, 2, 11);
+        u8g2_SetFont(g, TINY);
+        line(g, s, 97, 30, 11, info.id, 1);
+        u8g2_SetDrawColor(g, 1);
+    }
+    u8g2_SetFont(g, BODY);
+    u8g2_DrawRFrame(g, 1, 17, 126, 47, 3);
+    line(g, s, 5, 118, 30, info.hint, 1);
+    char state[32];
+    if (!strcmp(info.id, "E999") && s->pm.status_valid)
+        snprintf(state, sizeof state, "状态字 0x%04X", s->pm.status_word);
+    else if (fault)
+        strcpy(state, "输出已关断");
+    else
+        snprintf(state, sizeof state, "告警  当前%s", states[s->state]);
+    line(g, s, 5, 118, 44, state, 1);
+    line(g, s, 5, 118, 58,
+         s->alarm == 0x40000 ? "请检查存储"
+         : fault             ? "单击诊断 长按清除"
+                             : "单击收起 双击诊断",
+         1);
+}
+
+static void loading(u8g2_t *g, const screen_t *s)
+{
+    const char *label[] = {"",
+                           "正在初始化",
+                           "等待输出就绪",
+                           "已就绪",
+                           "自检完成  已关断",
+                           "恢复出厂设置",
+                           "松开按键确认",
+                           "已恢复  正在重启",
+                           "恢复失败"};
+    bool reset = s->boot >= BOOT_RESET;
+    icon(g, PAGE_HOME, 3, 3);
+    u8g2_SetFont(g, TINY);
+    u8g2_DrawStr(g, 18, 11, "POWERDECK");
+    line(g, s, 76, 50, 11, reset ? "RESET" : "LOADING", 2);
+    u8g2_SetFont(g, BODY);
+    line(g, s, 0, 128, 30, label[s->boot], 1);
+    u8g2_DrawRFrame(g, 6, 36, 116, 8, 2);
+    int w = s->progress * 112 / 100;
+    if (s->boot == BOOT_WAIT)
+        u8g2_DrawBox(g, 8 + (s->elapsed / 12) % 93, 38, 20, 4);
+    else if (w)
+        u8g2_DrawBox(g, 8, 38, w, 4);
+    const char *hint = s->boot == BOOT_RESET     ? "松开取消"
+                       : s->boot == BOOT_RELEASE ? "清除全部设置"
+                       : s->boot == BOOT_FAILED  ? "请检查存储"
+                       : reset                   ? "请稍候"
+                                                 : "长按 BOOT 5秒重置";
+    line(g, s, 0, 128, 60, hint, 1);
+}
+
+// Choose a different path across the 128x64 pixel area every twelve seconds.
+static uint32_t point(unsigned segment)
+{
+    uint32_t n = segment + 0x9e3779b9u;
+    n = (n ^ (n >> 16)) * 0x7feb352du;
+    n = (n ^ (n >> 15)) * 0x846ca68bu;
+    return n ^ (n >> 16);
+}
+static void screensaver(u8g2_t *g, uint32_t ms)
+{
+    unsigned step = ms / 12000;
+    int t = ms % 12000;
+    uint32_t a = point(step), b = point(step + 1);
+    int x = 2 + ((a % 82) * (12000 - t) + (b % 82) * t) / 12000;
+    int y = 2 + (((a >> 12) % 30) * (12000 - t) + ((b >> 12) % 30) * t) / 12000;
+    // Draw actual letter strokes, no permanently lit frame or caption.
+    u8g2_SetFont(g, TINY);
+    u8g2_DrawStr(g, x, y + 29, "z");
+    if (ms % 4200 >= 560) {
+        u8g2_SetFont(g, LABEL);
+        u8g2_DrawStr(g, x + 9, y + 24, "z");
+    }
+    if (ms % 4200 >= 1120) {
+        u8g2_SetFont(g, LARGE);
+        u8g2_DrawStr(g, x + 23, y + 18, "Z");
+    }
+}
+void screen_draw(u8g2_t *g, const screen_t *s)
+{
+    u8g2_ClearBuffer(g);
+    u8g2_SetDrawColor(g, 1);
+    if (s->popup && s->alarm)
+        dialog(g, s);
+    else if (s->boot)
+        loading(g, s);
+    else if (s->updating) {
+        header(g, s, "升级");
+        u8g2_SetFont(g, LABEL);
+        line(g, s, 0, 128, 36, "正在更新固件", 1);
+        u8g2_SetFont(g, BODY);
+        line(g, s, 0, 128, 55, "请保持供电", 1);
+    } else if (s->saver) {
+        if (s->saver == 1) screensaver(g, s->idle_ms);
+        return;
+    } else if (s->page != PAGE_HOME)
+        details(g, s);
+    else
+        switch (s->cfg.style) {
+        case STYLE_MATRIX:
+            matrix(g, s);
+            break;
+        case STYLE_FLOW:
+            flow(g, s);
+            break;
+        case STYLE_METER:
+            meter(g, s);
+            break;
+        case STYLE_WINDOW:
+            window(g, s);
+            break;
+        case STYLE_PIXEL:
+            pixel(g, s);
+            break;
+        default:
+            split(g, s);
+            break;
+        }
+    if (s->alarm && !s->popup && !s->updating) u8g2_DrawHLine(g, 0, 15, 128);
+    if (s->hold && !s->updating) {
+        u8g2_SetDrawColor(g, 0);
+        u8g2_DrawBox(g, 0, 0, 128, 16);
+        u8g2_SetDrawColor(g, 1);
+        const char *label = s->state == PSU_STATE_FAULT ? "清除故障"
+                            : s->state != PSU_STATE_OFF ? "关闭输出"
+                            : s->popup                  ? "确认告警"
+                                                        : "开启输出";
+        u8g2_SetFont(g, BODY);
+        line(g, s, 0, 52, 12, label, 1);
+        u8g2_DrawFrame(g, 54, 3, 45, 10);
+        int width = 41 * s->hold / 100;
+        if (width > 0) u8g2_DrawBox(g, 56, 5, width, 6);
+        char duration[12];
+        snprintf(duration, sizeof duration, "%u.%us", s->cfg.hold_ms / 1000, (s->cfg.hold_ms / 100) % 10);
+        u8g2_SetFont(g, TINY);
+        line(g, s, 101, 27, 11, duration, 1);
+    }
+}

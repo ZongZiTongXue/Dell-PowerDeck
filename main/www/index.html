@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#101d33" />
+    <title>PowerDeck · 戴尔服务器电源控制系统</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg viewBox="0 0 40 40" fill="none">
+          <rect width="40" height="40" rx="12" fill="#396aff" />
+          <path
+            stroke="white"
+            stroke-width="3.2"
+            stroke-linecap="round"
+            d="M20 8v11 M13 12a11 11 0 1 0 14 0"
+          /></svg
+        >PowerDeck
+      </div>
+      <div class="subbrand">戴尔服务器电源控制系统</div>
+      <nav id="nav"></nav>
+      <footer>
+        <div class="row"><i data-icon="chip"></i><b>ESP32-C3</b></div>
+        <span id="version">正在连接</span>
+      </footer>
+    </aside>
+    <main>
+      <header>
+        <div class="row">
+          <b class="mobile">PowerDeck</b><span id="model">Dell PSU</span><em id="demo" hidden>离线演示</em>
+        </div>
+        <div class="row">
+          <span id="link" class="badge">连接中</span
+          ><button class="icon" id="mode" title="切换明暗主题" aria-label="切换明暗主题">
+            <i data-icon="moon"></i>
+          </button>
+        </div>
+      </header>
+      <div class="content">
+        <div class="row pagehead">
+          <h1 id="title">电源总览</h1>
+          <div class="row" id="controls">
+            <button id="clear" hidden>清除故障</button
+            ><button class="primary" id="power" disabled><i data-icon="power"></i><span>连接中</span></button>
+          </div>
+        </div>
+        <button hidden id="alarm" class="alert" aria-live="assertive"></button>
+        <section id="overview">
+          <div class="overviewGrid">
+            <article class="hero">
+              <div class="row">
+                <span class="light">输出功率</span><span id="state" class="badge">—</span>
+              </div>
+              <div class="watts"><b data-value="pout">—</b> <span>W</span></div>
+              <div class="heroStats">
+                <span><b data-value="vout">—</b> V</span><span><b data-value="iout">—</b> A</span
+                ><span title="电源有效温度通道的平均值">均温 <b id="avgTemp">—</b> ℃</span>
+              </div>
+              <div class="load">
+                <div class="row spread">
+                  <span>负载率 <b data-value="load">—</b> %</span><span id="rating">额定功率未设置</span>
+                </div>
+                <div class="track"><div id="level"></div></div>
+              </div>
+              <svg viewBox="0 0 386 226" class="psu" aria-hidden="true">
+                <defs>
+                  <linearGradient id="top" x2="0.7" y2="1">
+                    <stop stop-color="#9baec0" />
+                    <stop offset=".35" stop-color="#dce6ef" />
+                    <stop offset=".69" stop-color="#a2b9cb" />
+                    <stop offset="1" stop-color="#7e98af" />
+                  </linearGradient>
+                  <linearGradient id="side" x2=".5" y2="1">
+                    <stop stop-color="#95b1cc" />
+                    <stop offset="1" stop-color="#2e4664" />
+                  </linearGradient>
+                  <linearGradient id="board" x2=".3" y2="1">
+                    <stop stop-color="#277666" />
+                    <stop offset="1" stop-color="#0a3839" />
+                  </linearGradient>
+                  <linearGradient id="jack" x2=".2" y2="1">
+                    <stop stop-color="#ffde77" />
+                    <stop offset="1" stop-color="#ed9526" />
+                  </linearGradient>
+                  <pattern id="vents" width="7" height="14" patternUnits="userSpaceOnUse">
+                    <rect width="3.5" height="11" fill="#263954" rx="1" />
+                  </pattern>
+                  <g id="screw">
+                    <circle r="4.3" fill="#576f83" stroke="#bdc8ce" />
+                    <path d="M-2 0H2M0-2V2" stroke="#e1e9ed" stroke-width="1.3" />
+                  </g>
+                  <g id="gold">
+                    <path d="M0 5 5 0h8l5 5v32H0Z" fill="#b46f18" />
+                    <path d="M-5 9 0 4h8l5 5v32H-5Z" fill="url(#jack)" stroke="#fff0ad" stroke-width=".65" />
+                    <g stroke="#bf7514" stroke-width="1.8" fill="#5b3923">
+                      <circle cx="4" cy="15" r="5" />
+                      <circle cx="4" cy="31" r="5" />
+                    </g>
+                  </g>
+                </defs>
+                <path d="M8 172 202 86 378 114 196 221Z" fill="#040d22" opacity=".55" />
+                <g stroke="#b6cbe2" stroke-width="1" stroke-linejoin="round">
+                  <path d="M24 89 198 12 366 51 198 129Z" fill="url(#top)" />
+                  <path d="M198 129 366 51V125L198 205Z" fill="url(#side)" />
+                  <path d="M24 89 198 129V205L24 165Z" fill="#8197aa" />
+                </g>
+                <g fill="none" stroke="#c2d2e0" opacity=".65">
+                  <path d="M202 135 362 61M207 184 357 114M207 187 357 117M40 89 203 16M183 121 348 49" />
+                </g>
+                <g transform="matrix(1 -.46 0 1 199 130)">
+                  <rect x="99" y="16" width="58" height="39" fill="url(#vents)" opacity=".75" />
+                  <path d="M14 30h77m-77 4h75m-75 4h65" stroke="#a9bfd5" />
+                  <rect x="11" y="8" width="14" height="6" rx="2" fill="#1f334e" />
+                  <use href="#screw" x="11" y="61" />
+                </g>
+                <g transform="matrix(1 .23 -1 .45 184 25)">
+                  <rect width="138" height="122" fill="#465b6d" rx="2" />
+                  <rect x="3" y="3" width="132" height="101" fill="#d5e0e7" />
+                  <path
+                    d="M5 9h126m-126 7h126M5 24h126m-126 7h126m-126 7h126M5 45h126"
+                    stroke="#65788a"
+                    stroke-width="3"
+                  />
+                  <rect x="6" y="54" width="39" height="44" fill="none" stroke="#475563" stroke-width="4" />
+                  <text x="11" y="83" fill="#475563" font-size="24" font-weight="800">80</text>
+                  <path d="M53 56h73m-73 7h55m-55 7h67m-67 7h54" stroke="#708698" stroke-width="3" />
+                  <path d="M53 86h70v12H53Z" fill="url(#vents)" />
+                  <path d="M7 113h48" stroke="#68c4b8" stroke-width="6" />
+                </g>
+                <g transform="matrix(1 .23 0 1 23 90)">
+                  <rect
+                    x="0"
+                    y="0"
+                    width="174"
+                    height="75"
+                    rx="5"
+                    fill="url(#board)"
+                    stroke="#72a495"
+                    stroke-width="2"
+                  />
+                  <path
+                    d="M13 8h16m5 0h9m8 0h9m14 0h28M30 66h35m9 0h26M111 67h38"
+                    stroke="#b6d1bc"
+                    stroke-width="2"
+                  />
+                  <use href="#screw" x="7" y="8" />
+                  <use href="#screw" x="166" y="8" />
+                  <rect
+                    x="-6"
+                    y="18"
+                    width="30"
+                    height="22"
+                    rx="2"
+                    fill="#132537"
+                    stroke="#a4b8c2"
+                    stroke-width="2"
+                  />
+                  <rect x="-3" y="20" width="19" height="16" fill="#4c6471" />
+                  <rect x="-9" y="42" width="34" height="22" rx="2" fill="#60a967" />
+                  <path d="M-3 53h21" stroke="#26483f" stroke-width="6" stroke-dasharray="6 5" />
+                  <use href="#gold" x="32" y="12" />
+                  <use href="#gold" x="52" y="12" />
+                  <rect x="71" y="12" width="34" height="31" rx="2" fill="#b2bec6" />
+                  <path d="M79 19v18m16-18v18" stroke="#ee643b" stroke-width="12" />
+                  <g fill="#a1b0bb" stroke="#754747" stroke-width="2.5">
+                    <circle cx="78" cy="54" r="8" />
+                    <circle cx="97" cy="54" r="8" />
+                  </g>
+                  <rect x="107" y="9" width="46" height="54" rx="2" fill="#1c4472" />
+                  <path d="M116 14h28m-28 44h28" stroke="#b9ccd5" stroke-width="3" stroke-dasharray="3 4" />
+                  <rect x="107" y="18" width="46" height="34" rx="1.5" fill="#061427" stroke="#627d8b" />
+                  <path d="M111 23h10m3 0h5m7 0h13" stroke="#ffcf4c" stroke-width="2.8" />
+                  <text
+                    id="psuWatts"
+                    x="149"
+                    y="40"
+                    text-anchor="end"
+                    font-size="12"
+                    font-weight="700"
+                    fill="#61d5ff"
+                  >
+                    —
+                  </text>
+                  <path d="M111 45h38" stroke="#4395c8" stroke-width="1.5" />
+                  <rect x="153" y="17" width="21" height="13" rx="2" fill="#162f38" />
+                  <rect id="ledRed" x="155" y="20" width="7" height="7" rx="1.3" fill="#536e95" />
+                  <rect id="led" x="165" y="20" width="7" height="7" rx="1.3" fill="#536e95" />
+                  <circle cx="164" cy="37" r="5" fill="#546866" stroke="#e3cb99" stroke-width="1.4" />
+                  <rect x="155" y="49" width="18" height="21" fill="#60ae73" />
+                  <path d="M159 60h11" stroke="#1c4b41" stroke-width="7" stroke-dasharray="4 3" />
+                </g>
+              </svg>
+            </article>
+            <article class="panel signals">
+              <div class="row spread">
+                <h2>运行状态</h2>
+                <i data-icon="pulse"></i>
+              </div>
+              <div id="signals"></div>
+            </article>
+          </div>
+          <div class="grid two">
+            <article class="panel">
+              <div class="row">
+                <i class="tag blue" data-icon="in"></i>
+                <h2>交流输入</h2>
+                <small>AC IN</small>
+              </div>
+              <div class="readings" id="input"></div>
+            </article>
+            <article class="panel">
+              <div class="row">
+                <i class="tag green" data-icon="out"></i>
+                <h2>直流输出</h2>
+                <small>DC OUT</small>
+              </div>
+              <div class="readings" id="output"></div>
+            </article>
+          </div>
+          <div class="overviewGrid">
+            <article class="panel chart">
+              <div class="row spread">
+                <h2>功率趋势</h2>
+                <div class="row legend">
+                  <span>输入</span><span>输出</span
+                  ><select id="range" aria-label="趋势时间范围">
+                    <option value="60">1 分钟</option>
+                    <option value="300">5 分钟</option>
+                  </select>
+                </div>
+              </div>
+              <canvas id="trend" aria-label="输入输出功率历史曲线"></canvas>
+              <div class="row spread notes">
+                <span>输出峰值 <b data-value="peak">—</b> W</span
+                ><span>累计输出 <b id="energyValue">—</b> <b id="energyUnit">Wh</b></span
+                ><label class="inlineUnit"
+                  >单位<select id="energyUnitChoice" aria-label="能效电量单位">
+                    <option value="Wh">Wh</option>
+                    <option value="Ah">Ah</option>
+                  </select></label
+                >
+              </div>
+            </article>
+            <article class="panel">
+              <div class="row spread">
+                <h2>温度与散热</h2>
+                <i data-icon="fan"></i>
+              </div>
+              <div id="thermal"></div>
+              <button class="text" data-go="diagnostics">查看完整诊断 <i data-icon="arrow"></i></button>
+            </article>
+          </div>
+          <article class="panel fan-panel">
+            <div class="row spread">
+              <div class="row">
+                <i data-icon="fan" class="tag blue"></i>
+                <h2>风扇控制</h2>
+              </div>
+              <b id="fanSpeed">— RPM</b>
+            </div>
+            <form id="fanForm" class="row wrap">
+              <label
+                >目标占空比（%）<input type="number" name="percent" min="0" max="100" value="60" required
+              /></label>
+              <input id="fanSlider" type="range" min="0" max="100" value="60" aria-label="目标占空比" />
+              <small id="fanTarget" aria-live="polite"></small
+              ><button id="fanWrite" class="primary" aria-describedby="fanNote">写入目标</button>
+            </form>
+            <p id="fanNote"></p>
+          </article>
+        </section>
+        <section id="display" hidden>
+          <form id="appearance">
+            <div class="row spread autosave">
+              <span>修改后自动应用到设备</span><small id="saveState" role="status">已同步</small>
+            </div>
+            <article class="panel">
+              <div class="row spread">
+                <h2>屏幕风格</h2>
+                <div class="row preview-nav">
+                  <button type="button" id="prevPreview" aria-label="上一页">‹</button>
+                  <select id="previewPage" aria-label="预览页面"></select>
+                  <button type="button" id="nextPreview" aria-label="下一页">›</button>
+                </div>
+              </div>
+              <div id="styles"></div>
+              <p>点选风格立即应用。预览使用示例数据，实际显示请看下方屏幕镜像。</p>
+            </article>
+            <div class="grid two">
+              <article class="panel">
+                <h2>显示设置</h2>
+                <div class="fields" id="visuals"></div>
+                <p>屏保只在待机时启动。按一次唤醒，重新按键再操作。告警或启动输出时自动亮屏。</p>
+              </article>
+              <article class="panel">
+                <h2>BOOT 按键</h2>
+                <div class="fields" id="keys"></div>
+                <p>
+                  单击下一页，双击上一页，三击换风格。默认长按 2
+                  秒开关输出，进度显示在黄色顶栏。故障时长按只清除锁存，再次长按才启动。弹窗出现时，单击收起，双击进入诊断。
+                </p>
+              </article>
+            </div>
+          </form>
+          <article class="panel">
+            <div class="row spread">
+              <h2>翻页顺序</h2>
+              <button id="resetOrder">恢复默认</button>
+            </div>
+            <p>点页面名称立即切换 OLED。用箭头调换位置，单击、双击和自动轮播都按此顺序翻页。</p>
+            <div id="pageOrder"></div>
+          </article>
+          <article class="panel row mirror">
+            <canvas width="128" height="64" id="live"></canvas>
+            <div>
+              <h2>屏幕镜像</h2>
+              <p id="mirrorNote">读取控制板当前画面</p>
+            </div>
+          </article>
+        </section>
+        <section id="automation" hidden>
+          <article class="panel">
+            <div class="row spread">
+              <h2>倒计时关机</h2>
+              <b id="countdown">未启动</b>
+            </div>
+            <form class="row wrap" id="count">
+              <label
+                >时长（分钟）<input
+                  type="number"
+                  min="1"
+                  max="10080"
+                  required
+                  name="minutes"
+                  value="30" /></label
+              ><button class="primary">开始倒计时</button><button type="button" id="cancel">取消</button>
+            </form>
+          </article>
+          <div class="grid two">
+            <article class="panel">
+              <h2>定时开关</h2>
+              <p id="clock"></p>
+              <p>
+                按北京时间执行。断网期间可能错过定时关机，恢复联网后不会补执行。倒计时、条件关机和最长连续输出可离线使用。
+              </p>
+              <form id="period">
+                <div class="fields" id="timed"></div>
+                <div id="days" hidden></div>
+                <button>添加定时任务</button>
+              </form>
+              <div id="periodList"></div>
+            </article>
+            <article class="panel">
+              <h2>条件关机</h2>
+              <p>
+                可以按输入、输出功率或温度触发关机，也可以自动把风扇设为目标转速。风扇目标填 0
+                表示交还系统自动温控。
+              </p>
+              <form id="condition">
+                <div class="fields" id="conditional"></div>
+                <button>添加条件任务</button>
+              </form>
+              <div id="conditionList"></div>
+            </article>
+          </div>
+          <button id="clearTasks" class="danger">清空全部任务</button>
+        </section>
+        <section id="diagnostics" hidden>
+          <article class="panel" id="demoAlarms" hidden>
+            <h2>离线告警演示</h2>
+            <div class="row wrap">
+              <select id="demoFault" aria-label="告警示例">
+                <option value="E003">AC 输入异常</option>
+                <option value="P201">电源过温</option>
+                <option value="E999">未知错误</option>
+                <option value="">恢复正常</option>
+              </select>
+              <button id="tryAlarm">模拟状态</button>
+            </div>
+          </article>
+          <div class="grid two">
+            <article class="panel">
+              <h2>设备信息</h2>
+              <div id="identity"></div>
+            </article>
+            <article class="panel">
+              <h2>总线状态</h2>
+              <div id="bus"></div>
+              <p id="voltageHelp"></p>
+            </article>
+          </div>
+          <article class="panel">
+            <div class="row spread">
+              <h2>故障与状态字</h2>
+              <b id="word"></b>
+            </div>
+            <p id="faultDetail"></p>
+            <p id="flags"></p>
+            <div id="bytes" class="grid three"></div>
+            <button id="resetFault">清除锁存与电源告警</button>
+          </article>
+          <article class="panel">
+            <div class="row spread">
+              <h2>PMBus 寄存器</h2>
+              <button id="download">导出快照</button>
+            </div>
+            <p>T1、T2、T3 为电源上报的温度通道，测点位置由具体型号决定。控制芯片温度见「系统与关于」。</p>
+            <table>
+              <thead>
+                <tr>
+                  <th>地址</th>
+                  <th>数据</th>
+                  <th>原始字</th>
+                  <th>换算值</th>
+                </tr>
+              </thead>
+              <tbody id="raw"></tbody>
+            </table>
+          </article>
+        </section>
+        <section id="settings" hidden>
+          <div class="grid two">
+            <article class="panel">
+              <h2>电源与通信</h2>
+              <form id="advanced">
+                <div class="fields" id="profileFields"></div>
+                <p id="limitNote"></p>
+                <p>最长输出时间填 0 可取消限制，最大 10080 分钟。到点关断，不依赖网络。</p>
+                <p>
+                  自动模式优先识别 D495E-S1。带 ~
+                  的读数为推测值，仅供参考。请在待机时核对型号并选择解码方式。地址修改需重启，扩展读取可能引起不支持命令告警。
+                </p>
+                <p>
+                  每次开机显示
+                  Loading。开启自检后会给负载通电，检测到输出就绪后自动关断。自动启动会随后再次开启输出。
+                </p>
+                <button class="primary">保存电源配置</button>
+              </form>
+            </article>
+            <article class="panel">
+              <div class="row spread">
+                <h2>网络连接</h2>
+                <button id="scan">扫描 Wi-Fi</button>
+              </div>
+              <label id="networkList" hidden>附近的网络<select id="ssidList"></select></label>
+              <form id="network">
+                <div class="fields" id="wifi"></div>
+                <div>
+                  <p id="netInfo"></p>
+                  <p id="namePreview"></p>
+                </div>
+                <p>
+                  密码留空保留现值。设备热点开关决定是否提供 192.168.4.1 配网入口。名称默认追加 MAC 后 4 位。
+                  “设为开放热点”只会清除设备热点密码，STA 和 AP 密码都用右侧按钮单独清空。修改后重启生效。
+                </p>
+                <div class="row end networkActions">
+                  <button type="button" id="forgetSta">清空路由器密码</button>
+                  <button type="button" id="openAp" class="danger">设为开放热点</button>
+                  <button>保存网络</button>
+                </div>
+              </form>
+            </article>
+          </div>
+          <article class="panel">
+            <div class="row spread">
+              <h2>后台密码</h2>
+              <button id="logout" hidden>退出登录</button>
+            </div>
+            <p id="passwordNote"></p>
+            <form id="security">
+              <div class="fields">
+                <label id="oldField"
+                  >当前密码<input
+                    type="password"
+                    autocomplete="current-password"
+                    maxlength="64"
+                    name="password"
+                /></label>
+                <label
+                  >新密码<input
+                    type="password"
+                    name="next"
+                    autocomplete="new-password"
+                    maxlength="64"
+                    placeholder="8–64 字节"
+                /></label>
+                <label
+                  >确认新密码<input type="password" name="verify" autocomplete="new-password" maxlength="64"
+                /></label>
+                <label id="disablePassword" class="check"
+                  ><input type="checkbox" name="remove" />关闭后台密码</label
+                >
+              </div>
+              <div class="row spread wrap">
+                <small>网页使用 HTTP，请同时设置热点密码，仅在可信网络访问。</small
+                ><button>保存后台密码</button>
+              </div>
+            </form>
+          </article>
+          <article class="panel">
+            <div class="row spread">
+              <h2>测量校准</h2>
+              <button id="resetCal">恢复默认值</button>
+            </div>
+            <p>
+              左侧为实时换算值。偏移填正数表示加，填负数表示减，例如 −0.383
+              V。右侧预览保存后的读数，估算电压不参与校准。
+            </p>
+            <form id="calibration">
+              <div class="calRow calHead">
+                <span>测量项</span><span>实时值</span><span>偏移 ±</span><span>预览</span>
+              </div>
+              <div class="fields" id="calFields"></div>
+              <button>保存校准</button>
+            </form>
+          </article>
+        </section>
+        <section id="about" hidden>
+          <div class="grid two">
+            <article class="panel">
+              <div class="row spread">
+                <h2>系统运行</h2>
+                <i data-icon="pulse"></i>
+              </div>
+              <div id="runtime"></div>
+            </article>
+            <article class="panel">
+              <div class="row spread">
+                <h2>关于 PowerDeck</h2>
+                <i data-icon="chip"></i>
+              </div>
+              <div id="buildInfo"></div>
+              <p class="authorLine">
+                作者：<a href="https://Dell.PowerDeck.DIY.Zztxa.Top" target="_blank" rel="noopener"
+                  >Dell.PowerDeck.DIY.Zztxa.Top</a
+                >
+              </p>
+            </article>
+          </div>
+          <article class="panel sensor-test">
+            <div class="row spread">
+              <h2>芯片温度</h2>
+              <span class="badge" id="sensorState">等待采样</span>
+            </div>
+            <p>芯片温度每 2 秒自动采样，持续统计本次开机以来的有效读数。</p>
+            <div class="tempReadings">
+              <div>当前温度<b id="chipNow">—</b></div>
+              <div>最低温度<b id="chipLow">—</b></div>
+              <div>平均温度<b id="chipMean">—</b></div>
+              <div>最高温度<b id="chipHigh">—</b></div>
+            </div>
+            <div class="row wrap"><small id="chipResult" role="status"></small></div>
+          </article>
+        </section>
+        <section id="firmware" hidden>
+          <div class="grid two">
+            <article class="panel">
+              <h2>控制板信息</h2>
+              <div id="info"></div>
+              <button id="reboot">重启控制板</button>
+            </article>
+            <article class="panel">
+              <h2>无线升级 · OTA</h2>
+              <p>
+                请选择 Dell PowerDeck 应用固件
+                <b>dell_powerdeck.bin</b>。仅在待机时升级，请保持供电。请勿上传整片镜像。
+              </p>
+              <form id="update">
+                <label class="upload"
+                  ><i data-icon="upload"></i><span id="fileName">选择 .bin 固件</span
+                  ><input type="file" accept=".bin" required id="file" /></label
+                ><progress value="0" max="100" hidden></progress>
+                <p id="otaNote"></p>
+                <button id="install" class="primary" disabled>校验并升级</button>
+              </form>
+            </article>
+          </div>
+        </section>
+      </div>
+    </main>
+    <dialog id="modal">
+      <i data-icon="warning" class="tag amber"></i>
+      <h2 id="modalTitle"></h2>
+      <p id="message"></p>
+      <div class="row">
+        <button id="dismiss">取消</button><button class="primary" id="confirm">确认</button>
+      </div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <script src="samples.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

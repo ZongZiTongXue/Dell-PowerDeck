@@ -1,0 +1,23 @@
+#pragma once
+#include "telemetry.h"
+#include "startup.h"
+#include "system_info.h"
+#include "u8g2.h"
+
+typedef struct {
+    pmbus_data_t pm;
+    system_info_t sys;
+    deck_settings_t cfg;
+    page_order_t order;
+    psu_state_t state;
+    bool ac_ok, pwr_ok, popup, updating;
+    uint8_t page, hold, progress;
+    boot_phase_t boot;
+    uint8_t saver;
+    uint32_t idle_ms;
+    uint32_t elapsed, alarm;
+    char sta_ip[16], ap_ip[16], ssid[33];
+} screen_t;
+
+uint8_t screen_step(const screen_t *s, int dir);
+void screen_draw(u8g2_t *g, const screen_t *s);

@@ -1,0 +1,71 @@
+"""Local-only UI regression. Playwright + Edge. No calls to a device."""
+from playwright.sync_api import sync_playwright
+from pathlib import Path
+import os
+os.chdir(Path(__file__).resolve().parents[1])
+url=Path('main/www/index.html').resolve().as_uri()
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(channel=os.getenv('BROWSER_CHANNEL','msedge'),headless=True)
+    page=browser.new_page(viewport={'width':1440,'height':1000})
+    errors=[]
+    page.on('pageerror',lambda e: (errors.append(str(e)), print('ERROR',e)))
+    page.on('console',lambda msg:print(msg.text) if msg.type=='error' else None)
+    page.set_default_timeout(3000)
+    page.goto(url); page.wait_for_timeout(450)
+    print(page.locator('body').inner_text()[:460]);assert not errors
+    for width in [1440,390,320,768,1024]:
+        page.set_viewport_size({'width':width,'height':1000 if width>1000 else 844})
+        for tab in ['overview','display','automation','diagnostics','settings','about','firmware']:
+            page.locator(f'nav [data-go={tab}]').click();page.mouse.move(0,0); page.wait_for_timeout(190)
+            if width in (1440,390) and tab in ('overview','display','about','settings','automation'):
+                page.screenshot(path=f'docs/previews/{tab}-{width}.png',full_page=False)
+            overflow=page.evaluate('document.body.scrollWidth-innerWidth');
+            if overflow: print('Overflow',width,tab,overflow)
+            assert not overflow and not errors
+    page.locator('nav [data-go=display]').click()
+    assert page.locator('#styles label').count()==6
+    for i in range(11):
+        page.locator('#nextPreview').click()
+        assert page.evaluate('previewPage.selectedIndex')==(i+1)%11
+        assert page.evaluate('''all('#styles canvas').every((c,i)=>{const raw=sample(i,+previewPage.value),pixels=c.getContext('2d').getImageData(0,0,128,64).data;
+            for(let y=0;y<64;y++)for(let x=0;x<128;x++)if(!!(raw[x+128*(y>>3)]&(1<<(y%8)))!==(pixels[4*(128*y+x)]>3))return false;return true;})''')
+    page.locator('#prevPreview').click(); assert page.evaluate('previewPage.value')=='9'
+    page.locator('[name=start_page] + .choice').click();page.locator('#choices [role=option]').filter(has_text='系统').click();page.locator('#styles label').nth(5).click()
+    page.wait_for_function('mock.deck.style===5 && mock.deck.start_page===8')
+    page.locator('#styles label').nth(3).click()
+    page.wait_for_function('mock.deck.style===3'); assert page.evaluate('mock.deck.double_click===2 && mock.deck.triple_click===1')
+    page.locator('[data-page="7"]').click();page.wait_for_function('sampleData.current_page===7')
+    page.locator('[aria-label="上移输出"]').click();page.wait_for_function('mock.deck.pages[0]===7')
+    page.locator('#resetOrder').click();page.wait_for_function('mock.deck.pages[0]===0')
+    page.locator('nav [data-go=settings]').click();page.locator('#scan').click();page.locator('#choices [role=option]').filter(has_text='Studio').click();assert page.locator('[name=sta_ssid]').input_value()=='Studio Wi-Fi'
+    assert page.locator('#source-vout').text_content()=='12.603' and page.locator('#adjust-vout').text_content()=='12.220'
+    page.locator('#calFields [name=vout]').fill('0.12');assert page.locator('#adjust-vout').text_content()=='12.723'
+    page.locator('#resetCal').click();assert page.locator('#adjust-vout').text_content()=='12.220'
+    page.locator('#mode').click();page.wait_for_function('document.documentElement.classList.contains("dark")');page.wait_for_timeout(550);page.locator('#mode').click();page.wait_for_timeout(550)
+    page.locator('nav [data-go=about]').click();assert '20.00 dBm' in page.locator('#runtime').text_content();assert page.locator('#testChip').count()==0
+    page.evaluate('''Object.assign(d,{chip_temp:40,chip_min:36,chip_mean:40,chip_max:44,chip_count:500,chip_temp_seq:500});render()''')
+    assert page.locator('#chipMean').text_content()=='40.0 ℃' and '500' in page.locator('#chipResult').text_content()
+    page.locator('nav [data-go=overview]').click();assert '芯片温度' in page.locator('#thermal').text_content()
+    page.evaluate('refresh()');page.wait_for_function('!refreshBusy')
+    page.locator('nav [data-go=automation]').click();page.locator('#period button').click()
+    page.locator('#condition button').click();page.locator('#periodList button').first.click();page.wait_for_function('!mock.tasks.period[0].enabled');
+    page.locator('#clearTasks').click(); page.locator('#confirm').click();page.wait_for_function('!mock.tasks.period.length && !mock.tasks.condition.length');
+    page.locator('nav [data-go=overview]').click();page.locator('#power').click();page.wait_for_selector('#modal[open]')
+    assert page.locator('#power i path').get_attribute('d').startswith('M12 2v10')
+    assert page.locator('#modal').evaluate("m=>getComputedStyle(m).transitionProperty.includes('opacity')")
+    page.locator('#confirm').click();page.wait_for_function("document.querySelector('#modal').classList.contains('closing')")
+    page.wait_for_function('sampleData.state==="OFF"')
+    page.locator('#power').click();page.wait_for_selector('#modal[open]');assert not page.locator('#modal').evaluate('m=>m.classList.contains("danger")')
+    page.locator('#confirm').click();page.wait_for_selector('#state.starting');page.wait_for_selector('#state.good')
+    page.locator('#power').click();page.wait_for_selector('#modal[open]');assert page.locator('#modal').evaluate('m=>m.classList.contains("danger")')
+    assert page.locator('#confirm').evaluate('b=>getComputedStyle(b).backgroundColor')=='rgb(188, 54, 71)'
+    page.locator('#confirm').click();page.wait_for_function("document.querySelector('#modal').classList.contains('closing')")
+    page.wait_for_selector('#state.standby')
+    page.evaluate('sampleData.alarm="电源过温";sampleData.alarm_id="P201";sampleData.alarm_hint="请检查风道和风扇";sampleData.alarm_code=4;refresh()');page.wait_for_selector('#modal[open]');assert page.locator('#modalTitle').text_content()=='P201 · 电源过温'
+    page.evaluate('Object.assign(sampleData,{state:"FAULT",alarm:"AC 输入异常",alarm_id:"E003",alarm_code:65539,alarm_hint:"请检查交流供电"});refresh()')
+    page.wait_for_function('document.querySelector("#modalTitle").textContent.includes("E003")'); assert '输出已关断' in page.locator('#message').text_content();page.locator('#confirm').click();page.wait_for_selector('#diagnostics:visible');assert 'E003' in page.locator('#faultDetail').text_content()
+    page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='未知错误').click();page.locator('#tryAlarm').click();page.wait_for_selector('#modal[open]');assert '未知错误' in page.locator('#modalTitle').text_content();page.locator('#confirm').click()
+    page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='恢复正常').click();page.locator('#tryAlarm').click();page.wait_for_function('!d.alarm_code')
+    assert not errors
+    print('PASS 35 layouts, 66 OLED previews, chip test, demo style, tasks, power and alarm')
+    browser.close()

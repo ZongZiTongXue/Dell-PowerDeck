@@ -1,0 +1,191 @@
+#include "ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "board.h"
+#include "bus_guard.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "u8g2.h"
+#include "u8g2_esp_idf_hal.h"
+
+#include "freertos/queue.h"
+
+#include <stdatomic.h>
+static const char *TAG = "oled";
+static u8g2_t s_lcd;
+static atomic_bool s_ready;
+static int s_init_attempts;
+static QueueHandle_t s_frames;
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t s_frame[1024];
+static bool s_frame_valid;
+typedef struct {
+    screen_t data;
+    uint8_t brightness;
+} render_job_t;
+
+bool ui_ready(void)
+{
+    return s_ready;
+}
+
+static void ui_init(i2c_master_bus_handle_t bus)
+{
+    if (!bus) {
+        return;
+    }
+    s_init_attempts++;
+
+    uint8_t addr = OLED_ADDR_0;
+    bool found = (i2c_master_probe(bus, addr, 100) == ESP_OK);
+    if (!found && i2c_master_probe(bus, OLED_ADDR_1, 100) == ESP_OK) {
+        addr = OLED_ADDR_1;
+        found = true;
+    }
+    if (!found) {
+        /* Called again from the main loop every few seconds, so throttle the log. */
+        if (s_init_attempts <= 3 || (s_init_attempts % 20) == 0) {
+            ESP_LOGE(TAG,
+                     "OLED not found at 0x%02X/0x%02X (attempt %d): check VCC=3V3, GND, SDA=IO%d, SCL=IO%d, "
+                     "4.7k pull-ups",
+                     OLED_ADDR_0, OLED_ADDR_1, s_init_attempts, (int)PIN_I2C_SDA, (int)PIN_I2C_SCL);
+        }
+        return;
+    }
+
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = addr,
+        .scl_speed_hz = OLED_I2C_HZ,
+    };
+    i2c_master_dev_handle_t dev = NULL;
+    esp_err_t err = i2c_master_bus_add_device(bus, &dev_cfg, &dev);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "OLED i2c add device failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    /* Give the panel time to finish its own power-on reset before init. */
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+#if OLED_USE_SH1106
+    u8g2_Setup_sh1106_i2c_128x64_noname_f(&s_lcd, U8G2_R0, u8x8_byte_esp_idf_i2c,
+                                          u8x8_gpio_and_delay_esp_idf);
+#else
+    u8g2_Setup_ssd1306_i2c_128x64_noname_f(&s_lcd, U8G2_R0, u8x8_byte_esp_idf_i2c,
+                                           u8x8_gpio_and_delay_esp_idf);
+#endif
+    s_lcd.u8x8.user_ptr = dev;
+    u8g2_SetI2CAddress(&s_lcd, (uint16_t)(addr << 1));
+    u8g2_InitDisplay(&s_lcd);
+    u8g2_SetPowerSave(&s_lcd, 0);
+    u8g2_ClearBuffer(&s_lcd);
+    u8g2_SendBuffer(&s_lcd);
+
+    s_ready = true;
+    s_init_attempts = 0;
+    ESP_LOGI(TAG, "OLED %s 128x64 found at 0x%02X, %d Hz, init sent", OLED_USE_SH1106 ? "SH1106" : "SSD1306",
+             addr, OLED_I2C_HZ);
+}
+
+static void renderer(void *arg)
+{
+    render_job_t job;
+    int contrast = -1;
+    bool sleeping = false;
+    uint32_t last_try = 0;
+    while (xQueueReceive(s_frames, &job, portMAX_DELAY)) {
+        uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+        if (!s_ready && arg && now - last_try >= 3000) {
+            last_try = now;
+            if (bus_enter()) {
+                ui_init(arg);
+                bus_leave();
+            }
+        }
+        if (!s_ready) continue;
+        bool blank = job.data.saver == 2 && !job.data.popup && !job.data.updating;
+        if (blank != sleeping) {
+            if (!bus_enter()) continue;
+            u8g2_SetPowerSave(&s_lcd, blank ? 1 : 0);
+            sleeping = blank;
+            bus_leave();
+        }
+        if (contrast != job.brightness) {
+            if (!bus_enter()) continue;
+            contrast = job.brightness;
+            u8g2_SetContrast(&s_lcd, (uint8_t)(contrast * 255 / 100));
+            bus_leave();
+        }
+        screen_draw(&s_lcd, &job.data);
+        const uint8_t *px = u8g2_GetBufferPtr(&s_lcd);
+        if (s_frame_valid && !memcmp(px, s_frame, sizeof(s_frame))) continue;
+        if (!bus_enter()) continue;
+        u8g2_SendBuffer(&s_lcd);
+        bus_leave();
+        taskENTER_CRITICAL(&s_mux);
+        memcpy(s_frame, px, sizeof(s_frame));
+        s_frame_valid = true;
+        taskEXIT_CRITICAL(&s_mux);
+    }
+}
+
+void ui_start(i2c_master_bus_handle_t bus)
+{
+    ui_init(bus);
+    s_frames = xQueueCreate(1, sizeof(render_job_t));
+    if (!s_frames || xTaskCreate(renderer, "oled", 5120, bus, 2, NULL) != pdPASS)
+        ESP_LOGE(TAG, "Could not start OLED worker");
+}
+
+void ui_submit(const screen_t *s, uint8_t brightness)
+{
+    render_job_t job = {*s, brightness};
+    if (s_frames) xQueueOverwrite(s_frames, &job);
+}
+
+bool ui_copy_frame(uint8_t *buffer)
+{
+    taskENTER_CRITICAL(&s_mux);
+    bool ready = s_frame_valid;
+    if (ready) memcpy(buffer, s_frame, sizeof(s_frame));
+    taskEXIT_CRITICAL(&s_mux);
+    return ready;
+}
+
+static int requested_page = -1, preview_level = -1;
+static int64_t preview_until;
+static atomic_int actual_page;
+void ui_current(uint8_t page)
+{
+    actual_page = page;
+}
+int ui_page(void)
+{
+    return actual_page;
+}
+void ui_preview(int brightness, int page)
+{
+    int64_t deadline = esp_timer_get_time() + 3000000;
+    taskENTER_CRITICAL(&s_mux);
+    if (page >= 0) requested_page = page;
+    if (brightness >= 0) {
+        preview_level = brightness;
+        preview_until = deadline;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+}
+int ui_view(uint8_t *brightness)
+{
+    int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_mux);
+    int page = requested_page;
+    requested_page = -1;
+    if (preview_level >= 0 && now < preview_until) *brightness = preview_level;
+    taskEXIT_CRITICAL(&s_mux);
+    return page;
+}

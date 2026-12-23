@@ -1,0 +1,140 @@
+"""Exercise the normal web client against intercepted API calls, including a real build as OTA payload."""
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+from urllib.parse import urlparse
+import os
+os.chdir(Path(__file__).resolve().parents[1])
+image=Path('build/dell_powerdeck.bin').read_bytes()
+version=image[48:80].split(b'\0')[0].decode()
+assert image[80:112].split(b'\0')[0]==b'dell_powerdeck' and len(image)<0x1e0000
+calls=[]
+broken=False
+signed_in=False
+state={'slot':'ota_0','state':'OFF','fw':'1.9.9','slot_size':0x1e0000,'style':0,'ac_ok':True,'pmbus_online':True,'pout':None,'vout':None,'oled':True,'uptime':42,'alarm_code':0,'energy':100.25,'energy_ah':8.25}
+config={'style':0,'start_page':0,'cycle_s':0,'dim_s':120,'saver_mode':1,'saver_s':300,'max_minutes':0,'hold_ms':2000,'click':0,'double_click':2,'triple_click':1,'suffix_len':4,'pages':[0,7,6,10,2,1,3,5,4,8,9],'scroll_speed':24,'address':88,'profile':1,'rated_w':0,'extended':0,'self_test':0,'linear_offset':0,'temp3_offset':0}
+settings={'ap_enabled':True,'ap_ssid':'Deck','brightness':75,'auto_power_on':False,'sta_pass_set':'yes'}
+cal={k:0 for k in ['vout','iout','vin','iin','pout','pin','temp1','temp2']}
+responses={'fan':{},'status':state,'deck':config,'settings':settings,'cal':cal,'tasks':{'period':[],'condition':[]}}
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from threading import Thread
+import mimetypes,json
+class Mock(BaseHTTPRequestHandler):
+    def log_message(self,*a):pass
+    def reply(self, body,mime='application/json',code=200):
+        self.send_response(code)
+        self.send_header('Content-Type',mime)
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers();self.wfile.write(body)
+    def do_GET(self):
+        if self.path=='/' and not signed_in:return self.reply(Path('main/www/login.html').read_bytes(),'text/html')
+        if self.path in ['/', '/app.js', '/style.css','/samples.js']:
+            name=self.path[1:] or 'index.html'
+            return self.reply((Path('main/www')/name).read_bytes(),mimetypes.guess_type(name)[0])
+        key=self.path.split('/')[-1]
+        if broken and key=='status':return self.reply(b'{}',code=503)
+        if key=='screen':return self.reply(Path('build/split.oled').read_bytes(),'application/octet-stream')
+        if key not in responses:return self.reply(b'{}',code=404)
+        return self.reply(json.dumps(responses[key]).encode())
+    def do_POST(self):
+        global signed_in
+        assert self.headers['X-PowerDeck']=='1'
+        key=self.path.split('/')[-1]
+        raw=self.rfile.read(int(self.headers['content-length']))
+        if key=='login':
+            assert json.loads(raw)=={'password':'demo-login'}
+            signed_in=True
+        elif key=='ota':
+            assert raw==image
+            state.update(fw=version,uptime=1,slot='ota_1');calls.append(('ota',len(image)))
+        else:
+            data=json.loads(raw);calls.append((key,data));responses[key].update(data)
+            state['style']=config['style']
+        self.reply(b'{"ok":true}')
+server=ThreadingHTTPServer(('127.0.0.1',0),Mock)
+Thread(target=server.serve_forever,daemon=True).start()
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(channel=os.getenv('BROWSER_CHANNEL','msedge'),headless=True)
+    page=browser.new_page();page.set_default_timeout(5000)
+    errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+    page.goto(f'http://127.0.0.1:{server.server_port}/')
+    page.locator('input[autocomplete=current-password]').fill('demo-login');page.locator('button').click()
+    page.wait_for_function('typeof online!=="undefined" && online');assert signed_in and not errors
+    assert page.locator('.watts b').text_content()=='—'
+    assert page.locator('[data-value=vout]').first.text_content()=='—'
+    page.locator('label.inlineUnit .choice').click();page.get_by_role('option',name='Ah').click();page.wait_for_function("document.querySelector('#energyUnit').textContent==='Ah'")
+    assert page.locator('#energyValue').text_content()=='8.25'
+    page.locator('label.inlineUnit .choice').click();page.get_by_role('option',name='Wh').click();page.wait_for_function("document.querySelector('#energyUnit').textContent==='Wh'")
+    assert page.locator('#energyValue').text_content()=='100.25'
+    # Let the regular status timer update the card, including a real zero and missing T3.
+    page.set_viewport_size({'width':390,'height':844})
+    from io import BytesIO
+    from PIL import Image
+    cards=[]
+    state.update(vout=0,iout=0,pout=0,load=0,rating=495,t1=32,t2=36,t3=None,chip_temp=54)
+    for key,label,color,green in [('OFF','待机中','rgb(216, 223, 232)',False),('STARTING','启动中','rgb(255, 220, 118)',False),('ON','运行中','rgb(106, 240, 206)',True),('FAULT','故障','rgb(255, 173, 181)',False)]:
+        state.update(state=key,pwr_ok=green,vout=12.23 if green else 0,iout=20.24 if green else 0,pout=247.5 if green else 0,load=50 if green else 0)
+        page.wait_for_function('(key)=>d.state===key && d.rating===495',arg=key)
+        badge=page.locator('#state');assert badge.text_content()==label
+        assert badge.evaluate('el=>getComputedStyle(el).color')==color
+        assert page.locator('#ledRed').get_attribute('fill')=='#ff4e54'
+        assert page.locator('#led').get_attribute('fill')==('#55fca3' if green else '#3e5164')
+        assert page.locator('#avgTemp').text_content()=='34.0'
+        assert page.locator('[data-value=load]').text_content()==('50.0' if green else '0.0')
+        assert page.locator('[data-value=vout]').all_text_contents()==(['12.23']*2 if green else ['0.00']*2)
+        page.wait_for_timeout(550)
+        cards.append(Image.open(BytesIO(page.locator('.hero').screenshot())).convert('RGB'))
+    state.update(state='ON',pwr_ok=True,pout=.2,iout=.02,vout=12.22,load=.2/495*100)
+    page.wait_for_function("d.pout===.2")
+    assert page.locator('[data-value=load]').text_content()=='0.04'
+    page.wait_for_timeout(550);page.locator('.hero').screenshot(path='docs/previews/low-load.png')
+    w,h=cards[0].size
+    sheet=Image.new('RGB',(2*w+36,2*h+36),'#f3f6fb')
+    for i,card in enumerate(cards):sheet.paste(card,(12+i%2*(w+12),12+i//2*(h+12)))
+    sheet.save('docs/previews/states.png')
+    page.set_viewport_size({'width':1280,'height':800})
+    state.update(state='OFF')
+    state.update(state='OFF',pwr_ok=False,fan_mode='d495',fan_config=None,fan=3500)
+    page.wait_for_function("d.fan_mode==='d495'")
+    page.locator('#fanWrite').click();page.wait_for_selector('#modal[open]');assert '待机' in page.locator('#message').text_content()
+    page.locator('#confirm').click(); assert not any(key=='fan' for key,data in calls)
+    state.update(state='ON',pwr_ok=True);page.wait_for_function("d.state==='ON'")
+    assert not config['extended'] and 'D495E-S1' in page.locator('#fanNote').text_content()
+    page.locator('#fanForm input[type=number]').fill('72');page.wait_for_function("document.querySelector('#fanSlider').value==='72'");assert page.locator('#fanSlider').input_value()=='72'
+    page.locator('#fanWrite').click();page.wait_for_selector('#modal[open]');assert '72%' in page.locator('#modalTitle').text_content()
+    page.locator('#confirm').click();page.wait_for_function("document.querySelector('#fanTarget').textContent.includes('已发送 72%')")
+    assert calls[-1]==('fan',{'percent':72}) and '3500 RPM' in page.locator('#fanSpeed').text_content()
+    page.wait_for_selector('#toast',state='hidden')
+    page.locator('.fan-panel').screenshot(path='docs/previews/fan.png')
+    state.update(fan_mode='rpm');page.wait_for_function("d.fan_mode==='rpm'");page.locator('#fanWrite').click()
+    assert 'RPM' in page.locator('#message').text_content();page.locator('#confirm').click();assert len([k for k,_ in calls if k=='fan'])==1
+    state.update(state='OFF',pwr_ok=False)
+    state.update(vout=12.22,raw_vout=6276,vout_estimated=True,vout_note='推测 D495',chip_temp_seq=1,chip_temp=44.6)
+    page.evaluate('refresh()');page.wait_for_function('d.vout===12.22')
+    assert page.locator('[data-value=vout]').first.text_content()=='~12.22' and '推测 D495' in page.locator('#bus').text_content()
+    state.update(vout_estimated=False,vout_note='D495 校准值');page.evaluate('refresh()');page.wait_for_function('!d.vout_estimated')
+    assert page.locator('[data-value=vout]').first.text_content()=='12.22'
+    page.locator('nav [data-go=about]').click();assert page.locator('#testChip').count()==0
+    page.locator('nav [data-go=display]').click();page.wait_for_function('document.querySelector("#mirrorNote").innerText.includes("实时")')
+    page.locator('#styles label').nth(2).click();page.wait_for_function('cfg.style===2');assert config['style']==2
+    page.locator('nav [data-go=settings]').click();page.locator('#network button:not([type=button])').click();page.wait_for_function('!document.querySelector("#network button").disabled');assert not any('sta_pass' in data or 'ap_pass' in data for name,data in calls if name=='settings')
+    page.locator('[name=extended]').check();page.locator('#advanced button').click();page.wait_for_function('cfg.extended===1');assert config['extended']==1
+    state.update(state='FAULT',ac_ok=False,alarm_code=65539,alarm='AC 输入异常',alarm_id='E003',alarm_hint='请检查交流供电')
+    page.wait_for_selector('#modal[open]',timeout=1800)
+    assert 'E003' in page.locator('#modalTitle').text_content() and page.locator('#power').is_disabled()
+    assert page.locator('#ledRed').get_attribute('fill')=='#3e5164'
+    page.locator('#dismiss').click();page.wait_for_timeout(650);assert not page.locator('#modal').is_visible()
+    state.update(state='OFF',ac_ok=True,alarm_code=0,alarm='',alarm_id='',alarm_hint='')
+    page.wait_for_function('!d.alarm_code')
+    broken=True;page.evaluate('refresh()');page.wait_for_selector('#modal[open]');assert page.locator('#power').is_disabled();page.locator('#confirm').click();broken=False;page.wait_for_function('online'); assert '自动采样' in page.locator('#chipResult').text_content()
+    page.locator('nav [data-go=firmware]').click()
+    wrong=bytearray(image[:70000]);wrong[80]=0
+    page.set_input_files('#file',{'name':'wrong.bin','mimeType':'application/octet-stream','buffer':bytes(wrong)})
+    page.locator('#install').click();page.wait_for_selector('#modal[open]');assert 'ESP32-C3' in page.locator('#message').text_content();page.locator('#confirm').click();assert not any(k=='ota' for k,v in calls)
+    page.set_input_files('#file','build/dell_powerdeck.bin');page.locator('#install').click();page.wait_for_selector('#modal[open]');assert version in page.locator('#modalTitle').text_content();page.locator('#confirm').click();page.wait_for_function('!updating && d.fw==="'+version+'"',timeout=12000)
+    assert calls[-1]==('ota',len(image)) and not errors
+    print('PASS HTTP mock: login, state labels, LEDs, 0 V, load, fan, alarms, mirror, settings, offline, OTA validation and reconnect',version,len(image))
+    browser.close()
+
+server.shutdown()
+server.server_close()
+

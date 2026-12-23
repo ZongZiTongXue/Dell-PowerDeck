@@ -1,0 +1,1970 @@
+'use strict';
+const $ = (id) => document.getElementById(id),
+  all = (q) => [...document.querySelectorAll(q)];
+const put = (id, t) => ($(id).textContent = t),
+  show = (id, b) => ($(id).hidden = !b);
+const iconPaths = {
+  grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  display: 'M2 4h20v14H2z M8 21h8m-4-3v3 M5 13l4-4 3 3 5-5',
+  clock: 'M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20 M12 6v6l4 2',
+  pulse: 'M2 12h5l3-9 4 18 3-9h5',
+  settings: 'M3 6h4m4 0h10M3 18h10m4 0h4M7 3h4v6H7zM13 15h4v6h-4z',
+  upload: 'M4 15v5h16v-5M12 16V3m-6 6 6-6 6 6',
+  power: 'M12 2v10 M6.5 5a9 9 0 1 0 11 0',
+  stop: 'M4 4h16v16H4z M9 9h6v6H9z',
+  sun: 'M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+  moon: 'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z',
+  chip: 'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M2 9h3m-3 6h3m4 4v3m6-3v3m4-13h3m-3 6h3',
+  in: 'M4 4 19 19M7 19h12V7',
+  out: 'M4 20 19 5M7 5h12v12',
+  arrow: 'M3 12h17m-6-6 6 6-6 6',
+  warning: 'M12 3 2 21h20L12 3ZM12 10v4m0 3v.2',
+  fan: 'M10 10C2 4 13-1 14 5l-1 5c7-8 12 3 6 4l-5-1c8 7-3 12-4 6l1-5C4 22-1 11 5 10l5 1Z',
+};
+const svg = (k) =>
+  `<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="${iconPaths[k]}"/></svg>`;
+const pages = {
+  overview: ['电源总览', '总览', 'grid'],
+  display: ['屏幕与按键', '屏幕', 'display'],
+  automation: ['自动任务', '任务', 'clock'],
+  diagnostics: ['高级诊断', '诊断', 'pulse'],
+  settings: ['设备设置', '设置', 'settings'],
+  about: ['系统与关于', '系统', 'chip'],
+  firmware: ['系统升级', '升级', 'upload'],
+};
+$('nav').innerHTML = Object.entries(pages)
+  .map(
+    ([id, [name, short, ico]]) =>
+      `<button data-go="${id}">${svg(ico)}<span>${name}</span><span class="mobile" style="font:inherit;color:inherit">${short}</span></button>`,
+  )
+  .join('');
+all('[data-icon]').forEach((e) => (e.innerHTML = svg(e.dataset.icon)));
+for (const [id, ids] of [
+  ['input', ['vin', 'iin', 'pin']],
+  ['output', ['vout', 'iout', 'pout']],
+])
+  $(id).innerHTML = ids
+    .map(
+      (k, i) =>
+        `<div class="reading">${['电压', '电流', '功率'][i]}<div><b data-value="${k}">—</b>${'VAW'[i]}</div></div>`,
+    )
+    .join('');
+const demo = location.protocol === 'file:',
+  styles = ['输入 / 输出', '大字仪表', '复古窗口', '像素电池', '九项数据', '双路功率'],
+  profiles = ['自动识别', 'D495E-S1', '标准 LINEAR16', '只看原始电压'];
+const events = [
+  '下一页',
+  '切换风格',
+  '上一页',
+  '回到首页',
+  '打开诊断',
+  '查看网络',
+  '无操作',
+  '交流输入',
+  '直流输出',
+  '系统运行',
+  '关于设备',
+  '输入输出电压',
+];
+const defaultPages = [
+  [0, '总览'],
+  [7, '输出'],
+  [6, '输入'],
+  [10, '电压'],
+  [2, '散热'],
+  [1, '能效'],
+  [3, '诊断'],
+  [5, '网络'],
+  [4, '设备'],
+  [8, '系统'],
+  [9, '关于'],
+];
+let oledPages = defaultPages.slice();
+const fields = (id, list) =>
+  ($(id).innerHTML = list
+    .map(([name, label, type = 'number', args = '']) => {
+      if (type === 'check')
+        return `<label class="check"><input type="checkbox" name="${name}">${label}</label>`;
+      const node = Array.isArray(type)
+        ? `<select name="${name}">${type.map((t, i) => `<option value="${Array.isArray(t) ? t[0] : i}">${Array.isArray(t) ? t[1] : t}</option>`).join('')}</select>`
+        : `<input type="${type}" name="${name}" ${args} ${['text', 'password'].includes(type) ? 'autocomplete="off"' : 'required'}>`;
+      return `<label>${label}${node}</label>`;
+    })
+    .join(''));
+$('styles').innerHTML = styles
+  .map(
+    (name, i) =>
+      `<label><canvas width="128" height="64"></canvas><span><input type="radio" name="style" value="${i}">${name}</span></label>`,
+  )
+  .join('');
+function drawOLED(el, data) {
+  const ctx = el.getContext('2d'),
+    img = ctx.createImageData(128, 64);
+  for (let y = 0; y < 64; y++)
+    for (let x = 0; x < 128; x++) {
+      let on = data[x + 128 * (y >> 3)] & (1 << (y % 8));
+      img.data.set(
+        on ? (y < 16 ? [255, 203, 62, 255] : [74, 195, 255, 255]) : [3, 7, 12, 255],
+        4 * (128 * y + x),
+      );
+    }
+  ctx.putImageData(img, 0, 0);
+}
+const sample = (i, page = 0) => Uint8Array.from(atob(samples[i][page]), (c) => c.charCodeAt(0));
+const previewPage = $('previewPage');
+previewPage.innerHTML = oledPages
+  .map(([id, name], i) => `<option value="${id}">${String(i + 1).padStart(2, '0')} · ${name}</option>`)
+  .join('');
+function previewStyles(step = 0) {
+  previewPage.selectedIndex = (previewPage.selectedIndex + step + oledPages.length) % oledPages.length;
+  previewPage.syncChoice?.();
+  all('#styles canvas').forEach((el, i) => drawOLED(el, sample(i, +previewPage.value)));
+}
+$('prevPreview').onclick = () => previewStyles(-1);
+$('nextPreview').onclick = () => previewStyles(1);
+previewPage.onchange = () => previewStyles();
+previewStyles();
+fields('visuals', [
+  ['brightness', '亮度 <b id="lightValue"></b>', 'range', 'min="0" max="100"'],
+  ['start_page', '启动页', oledPages],
+  [
+    'cycle_s',
+    '轮播间隔（秒）',
+    [
+      [0, '关闭'],
+      [5, '5 秒'],
+      [10, '10 秒'],
+      [15, '15 秒'],
+      [30, '30 秒'],
+      [60, '60 秒'],
+      [120, '120 秒'],
+    ],
+  ],
+  [
+    'dim_s',
+    '空闲调暗',
+    [
+      [0, '不调暗'],
+      [30, '30 秒'],
+      [60, '1 分钟'],
+      [120, '2 分钟'],
+      [300, '5 分钟'],
+      [600, '10 分钟'],
+    ],
+  ],
+  ['saver_mode', '待机屏保', ['关闭', '低亮度飘动的 zzZ', '关闭显示']],
+  [
+    'saver_s',
+    '待机多久后休眠',
+    [
+      [30, '30 秒'],
+      [60, '1 分钟'],
+      [120, '2 分钟'],
+      [300, '5 分钟'],
+      [600, '10 分钟'],
+      [1800, '30 分钟'],
+      [3600, '1 小时'],
+    ],
+  ],
+  ['scroll_speed', '滚动速度（像素 / 秒）', 'number', 'min="8" max="60"'],
+]);
+fields('keys', [
+  ['click', '单击', events],
+  ['double_click', '双击', events],
+  ['triple_click', '三击', events],
+  [
+    'hold_ms',
+    '长按开关输出',
+    [
+      [1500, '1.5 秒'],
+      [2000, '2 秒'],
+      [2500, '2.5 秒'],
+      [3000, '3 秒'],
+      [4000, '4 秒'],
+      [5000, '5 秒'],
+    ],
+  ],
+]);
+fields('timed', [
+  ['type', '动作', ['时间段', '开机', '关机']],
+  ['repeat', '重复', ['一次', '每天', '每周']],
+  ['start', '开始时间', 'time', 'value="08:00"'],
+  ['end', '结束时间', 'time', 'value="18:00"'],
+]);
+$('days').innerHTML = Array.from(
+  '日一二三四五六',
+  (d, i) => `<label><input type="checkbox" checked value="${1 << i}">${d}</label>`,
+).join('');
+const period = $('period').elements;
+period.repeat.value = '1';
+period.type.onchange = () => (period.end.parentElement.hidden = period.type.value !== '0');
+period.repeat.onchange = () => show('days', period.repeat.value === '2');
+fields('conditional', [
+  [
+    'domain',
+    '监控来源',
+    [
+      [0, '输入'],
+      [1, '输出'],
+      [2, '温度'],
+    ],
+  ],
+  [
+    'quantity',
+    '读数',
+    [
+      [0, '电流 A'],
+      [1, '功率 W'],
+      [2, '平均温度 ℃'],
+      [3, 'T1 ℃'],
+      [4, 'T2 ℃'],
+      [5, 'T3 ℃'],
+    ],
+  ],
+  ['compare', '条件', ['大于等于', '小于等于']],
+  ['threshold', '阈值', 'number', 'min="0" step="0.01" value="30"'],
+  [
+    'action',
+    '达到条件后',
+    [
+      ['0', '关机'],
+      ['1', '风扇设为目标'],
+    ],
+  ],
+  ['fan_percent', '风扇目标（0 自动）', 'number', 'min="0" max="100" value="60"'],
+  ['minutes', '持续时间（分钟）', 'number', 'min="0" max="60000" value="5"'],
+]);
+$('condition').elements.domain.value = '1';
+$('condition').elements.quantity.value = '1';
+const hex = (n, d = 2) => (Number.isFinite(n) ? '0x' + n.toString(16).padStart(d, '0').toUpperCase() : '—');
+fields('profileFields', [
+  ['profile', '输出电压解码', profiles],
+  ['address', 'PMBus 地址', Array.from({ length: 8 }, (_, i) => [88 + i, hex(88 + i)])],
+  ['rated_w', '额定功率 W（0 自动）', 'number', 'min="0" max="10000"'],
+  ['max_minutes', '最长连续输出（分钟）', 'number', 'min="0" max="10080"'],
+  ['extended', '扩展只读采样', 'check'],
+  ['self_test', '开机输出自检', 'check'],
+  ['auto_power_on', '上电自动启动', 'check'],
+]);
+fields('wifi', [
+  ['wifi_enabled', '连接路由器（STA）', 'check'],
+  ['ap_enabled', '设备热点（192.168.4.1）', 'check'],
+  ['sta_ssid', 'Wi-Fi 名称', 'text'],
+  ['ap_ssid', '热点名称', 'text'],
+  ['sta_pass', 'Wi-Fi 新密码', 'password', 'maxlength="63"'],
+  ['ap_pass', '热点新密码', 'password', 'minlength="8" maxlength="63"'],
+  [
+    'suffix_len',
+    '热点设备编号',
+    [
+      [4, 'MAC 后 4 位（默认）'],
+      [3, 'MAC 后 3 位'],
+      [6, 'MAC 后 6 位'],
+      [12, '完整 12 位'],
+      [0, '不加后缀'],
+    ],
+  ],
+]);
+const calLabels = {
+  vout: 'D495 输出 V',
+  linear_offset: '标准输出 V',
+  iout: '输出 A',
+  pout: '输出 W',
+  vin: '输入 V',
+  iin: '输入 A',
+  pin: '输入 W',
+  temp1: '电源 T1 ℃',
+  temp2: '电源 T2 ℃',
+  temp3_offset: '电源 T3 ℃',
+};
+const calKeys = {
+  vout: 'vout',
+  linear_offset: 'vout',
+  iout: 'iout',
+  pout: 'pout',
+  vin: 'vin',
+  iin: 'iin',
+  pin: 'pin',
+  temp1: 't1',
+  temp2: 't2',
+  temp3_offset: 't3',
+};
+const calLimits = {
+  vout: 10,
+  linear_offset: 10,
+  iout: 100,
+  vin: 100,
+  iin: 50,
+  pin: 2000,
+  pout: 2000,
+  temp1: 100,
+  temp2: 100,
+  temp3_offset: 100,
+};
+$('calFields').innerHTML = Object.entries(calLabels)
+  .map(
+    ([k, l]) =>
+      `<label class="calRow"><span>${l}</span><span id="source-${k}">—</span><input type="number" min="${-calLimits[k] + 0.0001}" max="${calLimits[k] - 0.0001}" required name="${k}" step="0.0001" aria-label="${l} 偏移"><b id="adjust-${k}">—</b></label>`,
+  )
+  .join('');
+const fmt = (n, d = 1, u = '') => (Number.isFinite(n) ? n.toFixed(d) + u : '—');
+const span = (n) =>
+  [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60].map((i) => String(i).padStart(2, '0')).join(':');
+const safe = (x) => String(x ?? '').replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
+function rows(id, arr) {
+  $(id).innerHTML = arr
+    .map(
+      ([k, v, b]) =>
+        `<div class="kv"><span>${safe(k)}</span><b class="${b ? 'dot ok' : ''}">${safe(v || '—')}</b></div>`,
+    )
+    .join('');
+}
+let d = {},
+  cfg = {},
+  net = {},
+  tab = 'overview',
+  lastAlarm = 0,
+  lastStaConnected = false,
+  online = false,
+  updating = false,
+  toastTimer,
+  historyData = [],
+  timer,
+  demoStart,
+  lastFan = null,
+  refreshBusy = false,
+  screenBusy = false,
+  trendLoaded = false,
+  energyUnit = 'Wh';
+const sampleData = {
+  fw: '2.2.3',
+  chip: 'ESP32-C3 r0.4',
+  build_date: 'Dec 22 2026',
+  build_time: '10:35:42',
+  idf: 'v6.1',
+  chip_temp: 47.5,
+  chip_temp_seq: 1,
+  chip_min: 36.8,
+  chip_max: 51.3,
+  chip_mean: 45.6,
+  chip_count: 13266,
+  clock_ready: true,
+  device_id: 'B48284A120EA',
+  ap_name: 'Dell-PowerDeck_A120EA',
+  dell_volts: 12.603,
+  fan_config: 128,
+  fan_mode: 'percent',
+  fan_target: 60,
+  current_page: 0,
+  vout_note: '戴尔兼容',
+  mfr_model: 'D495E-S1',
+  mfr_id: 'DELTA',
+  mfr_serial: 'DEMO-0123456',
+  mfr_rev: 'A01',
+  state: 'ON',
+  ac_ok: true,
+  pwr_ok: true,
+  pmbus_online: true,
+  uptime: 26532,
+  sta_ip: '192.168.31.158',
+  ap_ip: '192.168.4.1',
+  ap_tx_dbm: 20,
+  sta_connected: true,
+  vin: 229.6,
+  iin: 1.42,
+  pin: 321.8,
+  vout: 12.22,
+  iout: 24.36,
+  pout: 297.7,
+  t1: 36.4,
+  t2: 42.8,
+  t3: 33,
+  fan: 4250,
+  load: 60.1,
+  max_pout: 495,
+  rating: 495,
+  max_iout: 40.57,
+  efficiency: 92.5,
+  energy: 358.24,
+  energy_ah: 29.32,
+  peak: 389.5,
+  loss: 24.1,
+  raw_vout: 6276,
+  vout_mode: 255,
+  vout_exp: -1,
+  status_word: 2,
+  status_cml: 2,
+  status_byte: 2,
+  flags: 'CML',
+  address: 88,
+  profile: 1,
+  polls: 3467,
+  failed: 0,
+  age_ms: 127,
+  free_heap: 141024,
+  slot: 'ota_0',
+  slot_size: 1966080,
+  oled: true,
+  style: 0,
+};
+const mock = {
+  status: sampleData,
+  deck: {
+    style: 0,
+    click: 0,
+    double_click: 2,
+    triple_click: 1,
+    suffix_len: 4,
+    extended: 1,
+    self_test: 0,
+    linear_offset: 0,
+    temp3_offset: 0,
+    pages: defaultPages.map((p) => p[0]),
+    start_page: 0,
+    hold_ms: 2000,
+    dim_s: 120,
+    saver_mode: 1,
+    saver_s: 300,
+    max_minutes: 0,
+    cycle_s: 0,
+    scroll_speed: 24,
+    rated_w: 495,
+    address: 88,
+    profile: 1,
+  },
+  settings: { ap_enabled: true, ap_ssid: 'Dell-PowerDeck', brightness: 85 },
+  cal: Object.fromEntries(Object.keys(calLabels).map((k) => [k, k === 'vout' ? 0.383 : 0])),
+  tasks: { period: [], condition: [] },
+};
+function simulate(path, body, del) {
+  if (path === 'scan')
+    return {
+      networks: [
+        { name: 'Studio Wi-Fi', signal: -43, locked: true },
+        { name: 'Home 2.4G', signal: -58, locked: true },
+        { name: 'Guest', signal: -75, locked: false },
+      ],
+    };
+  if (path === 'trend') {
+    const now = Date.now();
+    return {
+      points: Array.from({ length: 24 }, (_, i) => ({
+        age_ms: (23 - i) * 1000,
+        pin: 320 + i,
+        pout: 298 + i,
+      })),
+    };
+  }
+  if (path === 'view') {
+    if (body.pages) mock.deck.pages = body.pages;
+    if (body.page != null) sampleData.current_page = body.page;
+    return { ok: true };
+  }
+  if (path === 'cal' && body) {
+    for (const [k, v] of Object.entries(body)) {
+      const key = calKeys[k];
+      if (Number.isFinite(sampleData[key])) sampleData[key] += mock.cal[k] - v;
+    }
+  }
+  if (path === 'fan') {
+    sampleData.fan_target = body.percent;
+    return { ok: true };
+  }
+  if (body) {
+    let [, kind, action] = path.split('/');
+    if (path === 'power') {
+      clearTimeout(demoStart);
+      if (body.on && !body.ready) {
+        sampleData.state = 'STARTING';
+        sampleData.pwr_ok = false;
+        demoStart = setTimeout(() => {
+          if (sampleData.state !== 'STARTING') return;
+          simulate('power', { on: true, ready: true });
+          refresh();
+        }, 1250);
+        return { ok: true };
+      }
+      sampleData.state = body.on ? 'ON' : 'OFF';
+      sampleData.pwr_ok = body.on;
+      Object.assign(
+        sampleData,
+        body.on
+          ? {
+              pout: 297.7,
+              pin: 321.8,
+              vout: 12.22,
+              raw_vout: 6276,
+              dell_volts: 12.603,
+              iout: 24.36,
+              load: 60.1,
+              efficiency: 92.5,
+              iin: 1.42,
+            }
+          : {
+              pout: 0,
+              pin: 5.2,
+              vout: 0,
+              raw_vout: 0,
+              dell_volts: 0,
+              iout: 0,
+              load: 0,
+              efficiency: 0,
+              iin: 0.03,
+            },
+      );
+    } else if (path === 'clear_faults') {
+      if (sampleData.state === 'FAULT') simulate('power', { on: false });
+      Object.assign(sampleData, {
+        ac_ok: true,
+        alarm_code: 0,
+        alarm_id: '',
+        alarm: '',
+        alarm_hint: '',
+        status_word: 2,
+        flags: 'CML',
+        status_temperature: 0,
+      });
+    } else if (path === 'countdown') {
+      sampleData.cd_active = !del;
+      sampleData.cd_remaining = body.seconds;
+    } else if (path === 'tasks/clear') mock.tasks = { period: [], condition: [] };
+    else if (action === 'add') mock.tasks[kind].push({ ...body, id: Date.now(), enabled: true });
+    else if (action === 'delete') mock.tasks[kind] = mock.tasks[kind].filter((t) => t.id !== body.id);
+    else if (action === 'toggle') {
+      let t = mock.tasks[kind].find((t) => t.id === body.id);
+      t.enabled = !t.enabled;
+    } else if (mock[path]) Object.assign(mock[path], body);
+    sampleData.style = mock.deck.style;
+    return { ok: true };
+  }
+  sampleData.time = Date.now() / 1000;
+  sampleData.uptime = 26532 + Math.floor(performance.now() / 1000);
+  sampleData.chip_temp_seq = 1 + Math.floor(performance.now() / 2000);
+  sampleData.chip_temp = 47.5 + Math.sin(sampleData.chip_temp_seq / 3) * 1.4;
+  return structuredClone(mock[path]);
+}
+async function api(path, body, del = false) {
+  if (demo) return simulate(path, body, del);
+  const abort = new AbortController(),
+    timeout = setTimeout(() => abort.abort(), path === 'password' ? 22000 : 6000);
+  try {
+    const r = await fetch('/api/' + path, {
+      method: del ? 'DELETE' : body ? 'POST' : 'GET',
+      headers: body || del ? { 'Content-Type': 'application/json', 'X-PowerDeck': '1' } : {},
+      body: del ? undefined : JSON.stringify(body),
+      signal: abort.signal,
+      cache: 'no-store',
+    });
+    if (r.status === 401) {
+      location.reload();
+      throw Error('登录已过期');
+    }
+    const data = await r.json();
+    if (!r.ok || data.ok === false) throw Error(data.error || '请求失败');
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function toast(msg) {
+  clearTimeout(toastTimer);
+  put('toast', msg);
+  show('toast', true);
+  toastTimer = setTimeout(() => show('toast', false), 3000);
+}
+async function dialog(title, msg, yes = '知道了', cancel = false, tone = '') {
+  closeChoices();
+  const m = $('modal');
+  if (m.open && m._closeDialog) await m._closeDialog(false);
+  return new Promise((resolve) => {
+    put('modalTitle', title);
+    put('message', msg);
+    put('confirm', yes);
+    show('dismiss', cancel);
+    m.classList.toggle('danger', tone === 'danger');
+    m.showModal();
+    let closing = false,
+      finishClose;
+    const animationDone = new Promise((done) => {
+      finishClose = done;
+    });
+    const close = (v) => {
+      if (closing) return animationDone;
+      closing = true;
+      m.classList.add('closing');
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      setTimeout(
+        () => {
+          if (m.open) m.close();
+          m.classList.remove('closing', 'danger');
+          m._closeDialog = null;
+          resolve(v);
+          finishClose();
+        },
+        reduced ? 0 : 200,
+      );
+      return animationDone;
+    };
+    m._closeDialog = close;
+    $('dismiss').onclick = () => close(false);
+    $('confirm').onclick = () => close(true);
+    m.oncancel = (e) => {
+      e.preventDefault();
+      close(false);
+    };
+    if (cancel) $('dismiss').focus();
+  });
+}
+function error(e) {
+  return dialog('操作未完成', e.message || String(e));
+}
+const action = (id, fn) => ($(id).onclick = () => Promise.resolve().then(fn).catch(error));
+function submit(id, fn) {
+  $(id).onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.submitter || $(id).querySelector('button:not([type=button])');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await fn();
+    } catch (err) {
+      await error(err);
+    } finally {
+      btn.disabled =
+        id === 'period'
+          ? !d.clock_ready
+          : id === 'update' && (!online || d.state !== 'OFF' || !$('file').files.length || demo);
+    }
+  };
+}
+function fill(id, values) {
+  const el = $(id).elements;
+  for (const [key, val] of Object.entries(values)) {
+    const input = el.namedItem(key);
+    if (!input || val == null) continue;
+    if (input.type === 'checkbox') input.checked = !!val;
+    else input.value = val;
+    input.syncChoice?.();
+  }
+}
+function values(id) {
+  const obj = {};
+  for (const e of $(id).elements) {
+    if (!e.name || (e.type === 'radio' && !e.checked)) continue;
+    obj[e.name] =
+      e.type === 'checkbox'
+        ? e.checked
+        : ['text', 'password', 'time'].includes(e.type)
+          ? e.value
+          : Number(e.value);
+  }
+  return obj;
+}
+function sensorSample() {
+  const valid = Number.isFinite(d.chip_temp) && Number.isInteger(d.chip_temp_seq) && d.chip_temp_seq > 0;
+  put('chipNow', fmt(d.chip_temp, 1, ' ℃'));
+  for (const [id, v] of [
+    ['chipLow', d.chip_min],
+    ['chipHigh', d.chip_max],
+    ['chipMean', d.chip_mean],
+  ])
+    put(id, fmt(v, 1, ' ℃'));
+  put('chipResult', online ? `开机以来已自动采样 ${d.chip_count || 0} 次` : '等待设备连接');
+  put('sensorState', !valid ? '读数不可用' : demo ? '模拟读数' : '自动采样中');
+  $('sensorState').className = 'badge' + (valid ? ' good' : '');
+}
+function setEnergyUnit(unit) {
+  energyUnit = unit === 'Ah' ? 'Ah' : 'Wh';
+  try {
+    localStorage.setItem('powerdeck-energy-unit', energyUnit);
+  } catch {}
+  $('energyUnitChoice').value = energyUnit;
+  $('energyUnitChoice').syncChoice?.();
+  put('energyUnit', energyUnit);
+  const value = energyUnit === 'Ah' ? d.energy_ah : d.energy;
+  put('energyValue', fmt(value, 2));
+}
+try {
+  energyUnit = localStorage.getItem('powerdeck-energy-unit') === 'Ah' ? 'Ah' : 'Wh';
+} catch {}
+$('energyUnitChoice').value = energyUnit;
+$('energyUnitChoice').onchange = (e) => setEnergyUnit(e.target.value);
+
+function render() {
+  const on = ['ON', 'STARTING'].includes(d.state),
+    fault = d.state === 'FAULT';
+  put('version', 'PowerDeck v' + d.fw);
+  put('model', d.mfr_model || 'Dell PSU');
+  put('link', !online ? '连接中断' : demo ? '模拟在线' : '设备在线');
+  $('link').className = 'badge ' + (online ? 'good' : 'bad');
+  put('state', { ON: '运行中', STARTING: '启动中', OFF: '待机中', FAULT: '故障' }[d.state] || '—');
+  $('state').className =
+    'badge ' + (fault ? 'bad' : d.state === 'STARTING' ? 'starting' : on ? 'good' : 'standby');
+  put('psuWatts', fmt(d.pout, d.pout >= 1000 ? 0 : 1, 'W'));
+  $('ledRed').setAttribute('fill', d.ac_ok ? '#ff4e54' : '#3e5164');
+  $('led').setAttribute('fill', d.state === 'ON' && d.pwr_ok ? '#55fca3' : '#3e5164');
+  $('power').disabled = fault || (!on && !d.ac_ok);
+  $('power').classList.toggle('offAction', on);
+  $('power').firstElementChild.innerHTML = svg('power');
+  $('power').lastElementChild.textContent = fault
+    ? '输出锁定'
+    : d.state === 'STARTING'
+      ? '取消启动'
+      : on
+        ? '关闭输出'
+        : '开启输出';
+  show('clear', fault || d.alert);
+  show('alarm', !!d.alarm);
+  $('alarm').classList.toggle('faultBlink', !!d.alarm);
+  const faultTitle = [d.alarm_id, d.alarm].filter(Boolean).join(' · ');
+  put('alarm', `${faultTitle}  ·  查看诊断`);
+  put('faultDetail', d.alarm_code ? [faultTitle, d.alarm_hint].filter(Boolean).join('，') : '当前无活动告警');
+  all('[data-value]').forEach((el) => {
+    let k = el.dataset.value;
+    if (k === 'load' && d.load > 0 && d.load < 0.1) {
+      el.textContent = d.load < 0.005 ? '<0.01' : fmt(d.load, 2);
+      return;
+    }
+    el.textContent = fmt(d[k], ['vout', 'iin', 'iout', 'energy'].includes(k) ? 2 : 1);
+  });
+  if (d.vout_estimated && Number.isFinite(d.vout)) {
+    all('[data-value="vout"]').forEach((el) => (el.textContent = '~' + fmt(d.vout, 2)));
+  }
+  if (!appearanceBusy && !pendingAppearance.size && d.style !== cfg.style) {
+    if (+$('appearance').elements.style.value === cfg.style) $('appearance').elements.style.value = d.style;
+    cfg.style = d.style;
+  }
+  const temps = [d.t1, d.t2, d.t3].filter(Number.isFinite);
+  put('avgTemp', temps.length ? fmt(temps.reduce((a, b) => a + b, 0) / temps.length) : '—');
+  const energyValue = energyUnit === 'Ah' ? d.energy_ah : d.energy;
+  put('energyUnit', energyUnit);
+  put('energyValue', fmt(energyValue, 2));
+  const rating = d.rating ?? (cfg.rated_w || d.max_pout);
+  put('rating', rating > 0 ? `额定 ${rating} W` : '未设额定功率');
+  const load = Math.min(100, Math.max(0, d.load || 0));
+  $('level').style.width = load + '%';
+  $('level').className = load >= 85 ? 'load-hot' : load >= 60 ? 'load-warm' : 'load-cool';
+  rows('signals', [
+    ...(d.limit_reached || d.limit_remaining
+      ? [['连续输出', d.limit_reached ? '到时已关闭' : span(d.limit_remaining)]]
+      : []),
+    ['交流输入', d.ac_ok ? '正常' : '异常', d.ac_ok],
+    ['输出就绪', d.pwr_ok ? '正常' : '未就绪', d.pwr_ok],
+    ['PMBus', d.pmbus_online ? '在线' : '离线', d.pmbus_online],
+    ['转换效率', fmt(d.efficiency, 1, ' %')],
+  ]);
+  rows('thermal', [
+    ['电源 T1', fmt(d.t1, 1, ' ℃')],
+    ['电源 T2', fmt(d.t2, 1, ' ℃')],
+    ['电源 T3', fmt(d.t3, 1, ' ℃')],
+    ['芯片温度', fmt(d.chip_temp, 1, ' ℃')],
+    ['风扇 1', fmt(d.fan, 0, ' RPM')],
+    ...(d.fan2 == null ? [] : [['风扇 2', fmt(d.fan2, 0, ' RPM')]]),
+  ]);
+  put(
+    'limitNote',
+    d.limit_reached
+      ? '已达到连续输出上限，输出已关闭。'
+      : cfg.max_minutes
+        ? `连续输出上限 ${cfg.max_minutes} 分钟` +
+          (d.limit_remaining ? ` · 剩余 ${span(d.limit_remaining)}` : '')
+        : '连续输出时间不限',
+  );
+  put('countdown', d.cd_active ? span(d.cd_remaining) : '未启动');
+  $('cancel').disabled = !d.cd_active;
+  put(
+    'clock',
+    d.clock_ready && d.time > 1704067200
+      ? '设备时间（UTC+8） ' + new Date((d.time + 28800) * 1000).toISOString().slice(11, 19)
+      : d.sta_connected
+        ? '正在联网校时，定时任务暂停'
+        : '请连接路由器并校时，定时任务暂停',
+  );
+  $('period').querySelector('button:not([type=button])').disabled = !d.clock_ready;
+  all('#periodList [data-enable]').forEach((e) => (e.disabled = !d.clock_ready));
+  rows('identity', [
+    ['制造商', d.mfr_id],
+    ['型号', d.mfr_model],
+    ['硬件修订', d.mfr_rev],
+    ['序列号', d.mfr_serial],
+    ['生产地点', d.mfr_location],
+    ['生产日期', d.mfr_date],
+    ['最大电流', fmt(d.max_iout, 2, ' A')],
+    ['最大功率', fmt(d.max_pout, 0, ' W')],
+  ]);
+  rows('bus', [
+    ['设备地址', hex(d.address)],
+    ['电压解码', d.pmbus_online ? profiles[d.profile] : '—'],
+    ['电压来源', d.vout_note],
+    ['0x8B 原始值', String(d.raw_vout ?? '—')],
+    ['VOUT_MODE', hex(d.vout_mode)],
+    ['换算指数', String(d.vout_exp ?? '—')],
+    ['风扇配置 0x3A', hex(d.fan_config)],
+    ['本轮电压复读', String(d.vout_retries ?? 0) + ' 次'],
+    ['戴尔换算 · 校准前', fmt(d.dell_volts, 3, ' V')],
+    ['标准换算 · 校准前', fmt(d.linear_volts, 3, ' V')],
+    ['协议修订 / 能力', hex(d.revision) + ' / ' + hex(d.capability)],
+    ['最近采样', fmt(d.age_ms, 0, ' ms 前')],
+    ['采样轮数 / 本轮基础读取失败', d.polls + ' / ' + d.failed],
+    ['功率损耗', fmt(d.loss, 1, ' W')],
+  ]);
+  put('word', hex(d.status_word, 4));
+  put(
+    'flags',
+    d.flags === 'none'
+      ? '无置位标志'
+      : d.flags
+        ? d.flags
+            .split(',')
+            .map(
+              (k) =>
+                ({
+                  VOUT: '输出电压',
+                  IOUT: '输出电流',
+                  INPUT: '输入异常',
+                  MFR: '厂商告警',
+                  'PG#': '未就绪',
+                  FANS: '风扇',
+                  OFF: '输出关闭',
+                  CML: '通信或逻辑告警',
+                  TEMP: '温度异常',
+                  BUSY: '忙',
+                  VOUT_OV: '输出过压',
+                  IOUT_OC: '输出过流',
+                  VIN_UV: '输入欠压',
+                })[k] || k,
+            )
+            .join(' · ')
+        : '暂无状态字',
+  );
+  rows(
+    'bytes',
+    ['byte', 'vout', 'iout', 'input', 'temperature', 'cml', 'other', 'mfr', 'fans'].map((k, i) => [
+      ['汇总', '输出电压', '输出电流', '输入', '温度', '通信', '其他', '厂商', '风扇'][i],
+      hex(d['status_' + k]),
+    ]),
+  );
+  const regs = [
+    ['88', '输入电压', 'vin', 'V'],
+    ['89', '输入电流', 'iin', 'A'],
+    ['8B', '输出电压', 'vout', 'V'],
+    ['8C', '输出电流', 'iout', 'A'],
+    ['8D', '电源 T1', 't1', '℃'],
+    ['8E', '电源 T2', 't2', '℃'],
+    ['8F', '电源 T3', 't3', '℃'],
+    ['90', '风扇 1', 'fan', 'RPM'],
+    ['91', '风扇 2', 'fan2', 'RPM'],
+    ['96', '输出功率', 'pout', 'W'],
+    ['97', '输入功率', 'pin', 'W'],
+    ['3B', '风扇目标', 'fan_target', d.fan_mode === 'rpm' ? 'RPM' : '%'],
+    ['A0', '最低输入电压', 'min_vin', 'V'],
+    ['A1', '最高输入电压', 'max_vin', 'V'],
+    ['A2', '最大输入电流', 'max_iin', 'A'],
+    ['A3', '最大输入功率', 'max_pin', 'W'],
+    ['A6', '最大输出电流', 'max_iout', 'A'],
+    ['A7', '最大输出功率', 'max_pout', 'W'],
+  ];
+  $('raw').innerHTML = regs
+    .map(
+      ([reg, l, k, u]) =>
+        `<tr><td>0x${reg}</td><td>${l}</td><td>${hex(d['raw_' + k], 4)}</td><td>${k === 'vout' && d.vout_estimated ? '~' : ''}${fmt(d[k], u === 'RPM' ? 0 : 2, ' ' + u)}</td></tr>`,
+    )
+    .join('');
+  put(
+    'voltageHelp',
+    d.vout_ratio
+      ? '电压读取失败，本轮用输出功率除以输出电流估算。估算值仅供参考。'
+      : d.vout_mode === 255 && d.profile === 1
+        ? '戴尔兼容模式取 0xFF 低五位，指数为 −1。功率独立读取，原始电压为 0 时显示 0.00 V。'
+        : '输出功率由电源独立上报。带 ~ 的电压仅供参考，不参与保护。',
+  );
+  renderFan();
+  renderCalibration();
+  renderNetworkName();
+  all('#pageOrder [data-page]').forEach((e) =>
+    e.classList.toggle('selected', Number(e.dataset.page) === d.current_page),
+  );
+  rows('runtime', [
+    ['运行时长', (d.uptime >= 86400 ? Math.floor(d.uptime / 86400) + ' 天 ' : '') + span(d.uptime % 86400)],
+    ['可用内存', fmt(d.free_heap / 1024, 1, ' KiB')],
+    ['运行分区', d.slot],
+    ['热点发射上限', d.ap_ip ? fmt(d.ap_tx_dbm, 2, ' dBm') : '热点未开启'],
+    ['OLED', d.oled ? '已初始化' : '未检测到'],
+    ['PMBus', d.pmbus_online ? '在线' : '离线', d.pmbus_online],
+  ]);
+  rows('buildInfo', [
+    ['固件版本', 'PowerDeck v' + d.fw],
+    ['设备编号', d.device_id],
+    ['构建日期', d.build_date],
+    ['构建时间', d.build_time],
+    ['芯片及修订', d.chip],
+    ['ESP-IDF', d.idf],
+  ]);
+  sensorSample();
+  rows('info', [
+    ['固件', 'PowerDeck v' + d.fw],
+    ['芯片', d.chip],
+    ['运行时间', span(d.uptime)],
+    ['剩余内存', fmt(d.free_heap / 1024, 1, ' KiB')],
+    ['使用中的分区', d.slot],
+    ['升级槽容量', fmt(d.slot_size / 1048576, 3, ' MiB')],
+    ['OLED', d.oled ? '已初始化' : '未检测到'],
+  ]);
+  put(
+    'netInfo',
+    `热点 ${d.ap_name || ''} ${d.ap_ip || '未开启'}　路由器 ${d.sta_ip || '未连接'}${net.ap_enabled && !net.ap_pass_set ? '。当前配置为开放热点，建议设置密码。' : ''}`,
+  );
+  $('reboot').disabled = d.state !== 'OFF';
+  $('install').disabled = d.state !== 'OFF' || !$('file').files.length || updating || demo;
+  if (!updating)
+    put(
+      'otaNote',
+      demo
+        ? '演示模式不会写入设备。'
+        : d.state !== 'OFF'
+          ? '请先关闭输出并清除故障。'
+          : '升级完成后自动重启。设置、校准和任务会保留。',
+    );
+  if (d.alarm_code && d.alarm_code !== lastAlarm)
+    dialog(
+      faultTitle || '未知错误',
+      [
+        fault ? '输出已关断。排除故障后再清除锁存。' : '设备告警',
+        d.alarm_hint,
+        Number.isFinite(d.status_word) ? '状态字 ' + hex(d.status_word, 4) : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      '查看诊断',
+      true,
+    ).then((v) => {
+      if (v) go('diagnostics');
+    });
+  lastAlarm = d.alarm_code;
+}
+function chart() {
+  if (tab !== 'overview') return;
+  const el = $('trend'),
+    ctx = el.getContext('2d'),
+    w = el.clientWidth,
+    h = el.clientHeight,
+    ratio = devicePixelRatio || 1;
+  el.width = w * ratio;
+  el.height = h * ratio;
+  ctx.scale(ratio, ratio);
+  const sec = +$('range').value,
+    now = Date.now(),
+    points = historyData.filter((a) => now - a[0] <= sec * 1000),
+    peak = Math.max(1, ...points.flatMap((a) => a.slice(1).filter(Number.isFinite))),
+    step = peak > 500 ? 100 : peak > 160 ? 25 : peak > 30 ? 10 : 1,
+    max = Math.ceil((peak * 1.1) / 4 / step) * 4 * step;
+  const color = (k) => getComputedStyle(document.documentElement).getPropertyValue('--' + k);
+  const x = (t) => w - 6 - ((now - t) * (w - 47)) / (sec * 1000),
+    y = (v) => h - 23 - (v * (h - 35)) / max;
+  ctx.font = '11px Segoe UI, sans-serif';
+  ctx.fillStyle = color('muted');
+  ctx.strokeStyle = color('edge');
+  ctx.setLineDash([3, 4]);
+  for (let k = 0; k < 5; k++) {
+    let pos = y((max * k) / 4);
+    ctx.fillText((max * k) / 4 + (k === 4 ? ' W' : ''), 0, pos + 4);
+    ctx.beginPath();
+    ctx.moveTo(41, pos);
+    ctx.lineTo(w - 6, pos);
+    ctx.stroke();
+    ctx.fillText(k === 4 ? '现在' : `−${((4 - k) * sec) / 4}s`, 41 + (k * (w - 70)) / 4, h - 2);
+  }
+  ctx.setLineDash([]);
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  for (const [idx, c] of [
+    [1, '#4577f9'],
+    [2, '#0bb495'],
+  ]) {
+    let prev = null;
+    for (const a of points) {
+      if (!Number.isFinite(a[idx])) {
+        prev = null;
+        continue;
+      }
+      const px = x(a[0]),
+        py = y(a[idx]);
+      if (prev && a[0] - prev[0] < 4000) {
+        const xx = x(prev[0]),
+          yy = y(prev[idx]);
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, c + '2a');
+        grad.addColorStop(1, c + '01');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(xx, yy);
+        ctx.lineTo(px, py);
+        ctx.lineTo(px, h - 23);
+        ctx.lineTo(xx, h - 23);
+        ctx.fill();
+        ctx.strokeStyle = c;
+        ctx.beginPath();
+        ctx.moveTo(xx, yy);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+      }
+      prev = a;
+    }
+    if (prev) {
+      ctx.fillStyle = c;
+      ctx.beginPath();
+      ctx.arc(x(prev[0]), y(prev[idx]), 3, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+}
+$('range').onchange = chart;
+window.addEventListener('resize', chart);
+if (demo) {
+  show('demo', true);
+  show('demoAlarms', true);
+  $('tryAlarm').onclick = async () => {
+    const id = $('demoFault').value;
+    simulate('clear_faults', {});
+    if (id === 'E003') {
+      simulate('power', { on: false });
+      Object.assign(sampleData, {
+        ac_ok: false,
+        state: 'FAULT',
+        alarm_code: 65539,
+        alarm_id: id,
+        alarm: 'AC 输入异常',
+        alarm_hint: '请检查交流供电',
+        status_word: 0x284a,
+        flags: 'INPUT,PG#,OFF,VIN_UV,CML',
+      });
+    } else if (id === 'P201') {
+      Object.assign(sampleData, {
+        alarm_code: 0x50004,
+        alarm_id: id,
+        alarm: '电源过温',
+        alarm_hint: '请检查风道和风扇',
+        status_word: 6,
+        flags: 'TEMP,CML',
+        status_temperature: 128,
+      });
+    } else if (id === 'E999') {
+      Object.assign(sampleData, {
+        alarm_code: 256,
+        alarm_id: id,
+        alarm: '未知错误',
+        alarm_hint: '请导出诊断快照',
+        status_word: 256,
+        flags: 'UNKNOWN',
+      });
+    }
+    lastAlarm = 0;
+    await refresh();
+  };
+  for (let t = 300; t > 0; t--) {
+    const a =
+      282 + Math.sin(t / 4) * 24 + Math.cos(t / 2) * 10 + Math.sin(t * 7.7) * 6 - (t > 29 && t < 44 ? 68 : 0);
+    historyData.push([Date.now() - t * 1000, a + 24 + 5 * Math.sin(t), a]);
+  }
+}
+function go(id) {
+  if (!Object.hasOwn(pages, id)) id = 'overview';
+  tab = id;
+  put('title', pages[id][0]);
+  all('section').forEach((el) => (el.hidden = el.id !== id));
+  all('nav button').forEach((el) => el.classList.toggle('active', el.dataset.go === id));
+  window.scrollTo(0, 0);
+  closeChoices();
+  if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
+  if (id === 'automation') loadTasks().catch(error);
+  if (id === 'display') mirror();
+  chart();
+}
+all('[data-go]').forEach((el) => (el.onclick = () => go(el.dataset.go)));
+$('alarm').onclick = () => go('diagnostics');
+async function mirror() {
+  if (screenBusy || updating || tab !== 'display') return;
+  screenBusy = true;
+  try {
+    const raw = demo
+      ? sample(mock.deck.style, sampleData.current_page)
+      : new Uint8Array(
+          await (
+            await fetch('/api/screen', { cache: 'no-store', signal: AbortSignal.timeout(4000) })
+          ).arrayBuffer(),
+        );
+    if (raw.length !== 1024) throw Error();
+    drawOLED($('live'), raw);
+    put('mirrorNote', demo ? '离线示例 · 显示保存的风格和启动页' : '当前设备画面 · 实时刷新');
+  } catch {
+    $('live').getContext('2d').clearRect(0, 0, 128, 64);
+    put('mirrorNote', '暂时无法读取屏幕');
+  } finally {
+    screenBusy = false;
+  }
+}
+let ready = false;
+async function loadSettings() {
+  const config = await api('deck'),
+    settings = await api('settings'),
+    cal = await api('cal');
+  cfg = config;
+  net = settings;
+  fill('appearance', { ...net, ...cfg });
+  fill('advanced', { ...net, ...cfg });
+  fill('network', { ...net, suffix_len: cfg.suffix_len ?? 4 });
+  loadCalibration({ ...cal, linear_offset: cfg.linear_offset, temp3_offset: cfg.temp3_offset });
+  pageSettings(cfg.pages);
+  securityState();
+  put('lightValue', net.brightness + '%');
+  for (const k of ['sta', 'ap'])
+    $('network').elements[k + '_pass'].placeholder = net[k + '_pass_set'] ? '已保存 · 留空不变' : '未设置';
+  ready = true;
+}
+async function loadTrend() {
+  if (demo || trendLoaded) return;
+  try {
+    const result = await api('trend');
+    if (Array.isArray(result.points)) {
+      const now = Date.now();
+      historyData = result.points
+        .map((p) => [now - Number(p.age_ms || 0), p.pin, p.pout])
+        .filter((p) => Number.isFinite(p[1]) || Number.isFinite(p[2]));
+    }
+  } catch {
+    // Older firmware has no persistent trend endpoint. Keep live charting.
+  } finally {
+    trendLoaded = true;
+  }
+}
+
+async function refresh() {
+  if (updating || refreshBusy) return;
+  refreshBusy = true;
+  try {
+    const item = await api('status');
+    if (updating) return;
+    if (!ready) await loadSettings();
+    if (d.uptime > item.uptime) {
+      historyData = [];
+      trendLoaded = false;
+      lastFan = null;
+      lastAlarm = 0;
+      await loadSettings();
+    }
+    d = item;
+    online = true;
+    if (!demo && item.sta_connected && !lastStaConnected) toast('联网成功 · ' + (item.sta_ip || '已获取地址'));
+    lastStaConnected = !!item.sta_connected;
+    if (!demo && !trendLoaded) await loadTrend();
+    if (!historyData.length || Date.now() - historyData[historyData.length - 1][0] >= 950)
+      historyData.push([Date.now(), d.pin, d.pout]);
+    historyData = historyData.slice(-320);
+    render();
+    chart();
+    mirror();
+  } catch (e) {
+    if (updating) return;
+    put('chipResult', '连接中断，等待设备自动重连');
+    put('sensorState', '已断开');
+    put('chipNow', '—');
+    put('link', '连接中断');
+    $('link').className = 'badge bad';
+    $('power').disabled = $('install').disabled = true;
+    if (online) dialog('连接中断', '界面保留上次读数，正在尝试重新连接。');
+    online = false;
+    renderFan();
+    lastAlarm = 0;
+  } finally {
+    refreshBusy = false;
+    clearTimeout(timer);
+    if (!updating)
+      timer = setTimeout(
+        refresh,
+        document.hidden ? 3000 : !online ? 1200 : d.state === 'STARTING' ? 180 : 500,
+      );
+  }
+}
+async function post(path, payload = {}, msg = '设置已保存', del = false) {
+  if (!online) throw Error('设备尚未连接');
+  if (updating) throw Error('正在升级，请等待设备重启');
+  await api(path, payload, del);
+  if (msg) toast(msg);
+}
+async function waitPowerState(expected, timeout = 4500) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    try {
+      const item = await api('status');
+      d = item;
+      online = true;
+      render();
+      chart();
+      const ready =
+        expected === 'ON' ? item.state === 'ON' && item.pwr_ok : item.state === 'OFF' && !item.pwr_ok;
+      if (ready) return true;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  return false;
+}
+action('power', async () => {
+  const on = d.state === 'OFF';
+  if (
+    !(await dialog(
+      on ? '开启电源输出？' : '关闭电源输出？',
+      on
+        ? '控制板会读取 AC_OK 和 PWR_OK，输出就绪后自动更新状态。'
+        : '输出关闭后，控制板会读取 PWR_OK 自动确认状态。',
+      on ? '开启输出' : '关闭输出',
+      true,
+      on ? '' : 'danger',
+    ))
+  )
+    return;
+  if ((d.state === 'OFF') !== on) throw Error('电源状态已变化，请稍后重试');
+  await post('power', { on }, '正在读取 PWR_OK，状态会自动更新');
+  if (on && !demo) await new Promise((resolve) => setTimeout(resolve, 45));
+  const confirmed = await waitPowerState(on ? 'ON' : 'OFF');
+  if (!confirmed) toast('PWR_OK 尚未在超时内就绪，继续等待设备状态');
+  await refresh();
+});
+for (const id of ['clear', 'resetFault'])
+  action(id, async () => {
+    if (await dialog('清除故障与告警？', '请确认已排除故障。此操作不会主动开启输出。', '确认清除', true)) {
+      await post('clear_faults', {}, '已发送清除请求');
+      await refresh();
+    }
+  });
+submit('advanced', async () => {
+  const { auto_power_on, ...v } = values('advanced');
+  v.extended = +v.extended;
+  v.self_test = +v.self_test;
+  if (
+    v.max_minutes &&
+    v.max_minutes !== cfg.max_minutes &&
+    !(await dialog(
+      '设置连续输出上限？',
+      `输出就绪 ${v.max_minutes} 分钟后自动关断。若本次运行已经超时，保存后立即关断。`,
+      '确定',
+      true,
+    ))
+  )
+    return;
+  if (
+    (v.self_test || auto_power_on) &&
+    !(await dialog('启用自动输出？', '重启或升级后，控制板可能自动接通所连接的负载。', '确认启用', true))
+  )
+    return;
+  await post('deck', v, '');
+  Object.assign(cfg, v);
+  await post(
+    'settings',
+    { auto_power_on },
+    d.address === v.address ? '电源配置已保存' : '地址已保存，重启生效',
+  );
+  net.auto_power_on = auto_power_on;
+});
+submit('network', async () => {
+  let obj = values('network');
+  for (let k of ['sta', 'ap']) {
+    if (!obj[k + '_pass']) delete obj[k + '_pass'];
+  }
+  if (
+    (!obj.ap_enabled || obj.ap_pass === '') &&
+    !(await dialog(
+      '确认网络更改？',
+      obj.ap_enabled
+        ? '开放热点允许周围设备控制电源。'
+        : '关闭热点后只能通过路由器访问。请确保连接信息正确。',
+      '保存',
+      true,
+    ))
+  )
+    return;
+  await post('settings', obj, '已保存，重启后生效');
+  $('network').reset();
+  net = await api('settings');
+  cfg.suffix_len = obj.suffix_len;
+  fill('network', { ...net, suffix_len: obj.suffix_len });
+  for (let k of ['sta', 'ap'])
+    $('network').elements[k + '_pass'].placeholder = net[k + '_pass_set'] ? '已保存 · 留空不变' : '未设置';
+});
+async function reloadNetworkSettings() {
+  net = await api('settings');
+  fill('network', { ...net, suffix_len: cfg.suffix_len ?? 4 });
+  renderNetworkName();
+  for (const k of ['sta', 'ap'])
+    $('network').elements[k + '_pass'].placeholder = net[k + '_pass_set'] ? '已保存 · 留空不变' : '未设置';
+}
+async function clearNetworkPassword(kind) {
+  const isAp = kind === 'ap';
+  const title = isAp ? '设为开放热点？' : '清空路由器密码？';
+  const text = isAp
+    ? '设备热点密码会被清除，重启后任何连接到 192.168.4.1 的设备都可以打开后台。'
+    : '保存后控制板将删除已保存的路由器密码，STA 会等待新的网络设置。';
+  if (!(await dialog(title, text, isAp ? '设为开放' : '清空密码', true, isAp ? 'danger' : ''))) return;
+  await post('settings', { [kind + '_pass']: '' }, isAp ? '设备热点已设为开放' : '路由器密码已清空');
+  await reloadNetworkSettings();
+}
+action('forgetSta', () => clearNetworkPassword('sta'));
+action('openAp', () => clearNetworkPassword('ap'));
+submit('fanForm', async () => {
+  const blocked = fanBlock();
+  if (blocked) return dialog('暂时无法调速', blocked);
+  const { percent } = values('fanForm');
+  const mode = d.fan_mode;
+  const detail =
+    mode === 'd495'
+      ? '将使用 D495E-S1 兼容命令。'
+      : mode === 'probe'
+        ? '先检测风扇是否支持百分比调速，再写入。'
+        : '';
+  if (
+    !(await dialog(
+      `将风扇目标设为 ${percent}%？`,
+      detail + '转速过低可能导致过热。请核对实际转速和电源温度。',
+      '确认写入',
+      true,
+    ))
+  )
+    return;
+  const reason = fanBlock();
+  if (reason || mode !== d.fan_mode) throw Error(reason || '调速模式已变化，请重新确认。');
+  await post('fan', { percent }, `已发送 ${percent}% 目标，请核对实测转速。`);
+  lastFan = percent;
+  renderFan();
+  await refresh();
+});
+action('download', () => {
+  let a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' }));
+  a.download = 'PowerDeck-status.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+const timeStr = (h, m) => [h, m].map((i) => String(i).padStart(2, '0')).join(':');
+async function loadTasks() {
+  const t = await api('tasks');
+  for (const kind of ['period', 'condition']) {
+    const box = $(kind + 'List');
+    box.replaceChildren();
+    if (!t[kind].length) box.innerHTML = '<p>暂无任务</p>';
+    for (const v of t[kind]) {
+      let desc;
+      if (kind === 'period') {
+        const days = Array.from('日一二三四五六')
+          .filter((_, i) => v.weekdays & (1 << i))
+          .join('、');
+        desc =
+          ['一次', '每天', '每周' + days][v.repeat] +
+          ' ' +
+          timeStr(v.sh, v.sm) +
+          [' – ' + timeStr(v.eh, v.em), ' 开机', ' 关机'][v.type];
+      } else {
+        const source =
+          v.domain === 2
+            ? ['平均温度', 'T1', 'T2', 'T3'][v.quantity] + ' ℃'
+            : (v.domain ? '输出' : '输入') + (v.quantity ? '功率' : '电流') + (v.quantity ? ' W' : ' A');
+        desc =
+          source +
+          (v.compare ? ' ≤ ' : ' ≥ ') +
+          v.threshold +
+          (v.action === 1
+            ? ` · 风扇 ${v.fan_percent === 0 ? '系统自动' : v.fan_percent + '%'}`
+            : ` · ${v.minutes} 分钟后关机`);
+      }
+      const div = document.createElement('div');
+      div.className = 'task';
+      div.innerHTML = `<span>${safe(desc)}</span><button>${v.enabled ? '暂停' : '启用'}</button><button class="danger">删除</button>`;
+      if (kind === 'period' && !v.enabled) {
+        div.querySelector('button').dataset.enable = '1';
+        div.querySelector('button').disabled = !d.clock_ready;
+      }
+      div.querySelectorAll('button').forEach(
+        (el, i) =>
+          (el.onclick = async () => {
+            try {
+              if (i && !(await dialog('删除任务？', desc, '删除', true))) return;
+              await post(`tasks/${kind}/${i ? 'delete' : 'toggle'}`, { id: v.id }, '任务已更新');
+              await loadTasks();
+            } catch (e) {
+              error(e);
+            }
+          }),
+      );
+      box.append(div);
+    }
+  }
+}
+submit('count', async () => {
+  await post('countdown', { seconds: values('count').minutes * 60 }, '已启动倒计时');
+  refresh();
+});
+action('cancel', async () => {
+  await post('countdown', {}, '倒计时已取消', true);
+  refresh();
+});
+submit('period', async () => {
+  const { start, end, type, repeat } = values('period'),
+    [sh, sm] = start.split(':').map(Number),
+    [eh, em] = end.split(':').map(Number);
+  let weekdays = all('#days input:checked').reduce((n, e) => n | +e.value, 0);
+  if (repeat === 2 && !weekdays) throw Error('请至少选择一天');
+  if (type === 0 && start === end) throw Error('开始与结束时间不能相同');
+  await post('tasks/period/add', { type, repeat, sh, sm, eh, em, weekdays }, '已添加定时任务');
+  await loadTasks();
+});
+submit('condition', async () => {
+  await post('tasks/condition/add', values('condition'), '已添加条件任务');
+  await loadTasks();
+});
+action('clearTasks', async () => {
+  if (await dialog('清空全部任务？', '此操作将删除定时开关和条件关机任务。', '清空', true)) {
+    await post('tasks/clear', {}, '已清空');
+    await loadTasks();
+  }
+});
+const bootNotice = () =>
+  cfg.self_test || net.auto_power_on
+    ? '注意：设备已启用带输出自检或自动启动，重启会接通负载。'
+    : '重启期间将短暂失去连接。';
+action('reboot', async () => {
+  if (await dialog('重启控制板？', bootNotice(), '重启', true)) {
+    await post('reboot', {}, '正在重启，如更改过网络请重新连接');
+    ready = false;
+  }
+});
+$('file').onchange = () => {
+  const file = $('file').files[0];
+  put('fileName', file?.name || '选择 .bin 固件');
+  $('install').disabled = !file || !online || d.state !== 'OFF' || demo;
+};
+function upload(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest(),
+      bar = document.querySelector('progress');
+    bar.hidden = false;
+    bar.value = 0;
+    xhr.open('POST', '/api/ota');
+    xhr.timeout = 240000;
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-PowerDeck', '1');
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) {
+        const now = performance.now();
+        if (!xhr._speedAt) { xhr._speedAt = now; xhr._speedBytes = e.loaded; }
+        const seconds = Math.max(0.001, (now - xhr._speedAt) / 1000);
+        const speed = Math.max(0, e.loaded - xhr._speedBytes) / seconds;
+        bar.value = Math.round((e.loaded * 100) / e.total);
+        const rate = speed >= 1048576 ? (speed / 1048576).toFixed(2) + ' MB/s' : (speed / 1024).toFixed(0) + ' KB/s';
+        put('otaNote', bar.value === 100 ? '正在验证固件，请勿断电' : '正在上传 ' + bar.value + '% · ' + rate);
+        if (seconds >= 0.5) { xhr._speedAt = now; xhr._speedBytes = e.loaded; }
+      }
+    };
+    xhr.onload = () => {
+      let res;
+      try {
+        res = JSON.parse(xhr.responseText);
+      } catch {}
+      if (xhr.status === 200 && res?.ok) resolve();
+      else reject(Error(res?.error || '固件校验失败'));
+    };
+    xhr.onerror = xhr.ontimeout = () => reject(Error('上传中断，请检查连接和正在运行的版本。'));
+    xhr.send(file);
+  });
+}
+submit('update', async () => {
+  const file = $('file').files[0];
+  if (demo || !online || d.state !== 'OFF' || updating) throw Error('设备需在线且处于待机状态');
+  if (!file || file.size < 65536 || file.size > d.slot_size) throw Error('镜像大小不符合 OTA 分区要求');
+  const header = new Uint8Array(await file.slice(0, 112).arrayBuffer()),
+    read = (i) => new TextDecoder().decode(header.slice(i, i + 32)).split('\0')[0];
+  if (header[0] !== 0xe9 || header[12] !== 5 || header[13] !== 0 || read(80) !== 'dell_powerdeck')
+    throw Error('请选择本项目 ESP32-C3 应用镜像');
+  if (
+    !(await dialog(
+      '升级至 ' + read(48) + '？',
+      bootNotice() + '\n请确保固件来源可信，升级期间请勿断电。',
+      '开始升级',
+      true,
+    ))
+  )
+    return;
+  if (!online || d.state !== 'OFF') throw Error('请先确认设备处于待机');
+  const oldSlot = d.slot;
+  updating = true;
+  $('power').disabled = true;
+  $('reboot').disabled = true;
+  $('file').disabled = true;
+  clearTimeout(timer);
+  try {
+    await upload(file);
+    put('otaNote', '已写入，等待设备重启…');
+    $('file').value = '';
+    put('fileName', '选择 .bin 固件');
+    for (let i = 0; i < 18; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      try {
+        const check = await api('status');
+        if (check.fw === read(48) && check.slot && check.slot !== oldSlot) {
+          toast('已连接至 v' + check.fw);
+          return;
+        }
+      } catch {}
+    }
+    throw Error('固件已提交，尚未确认新版本。请检查设备网络并重新连接。');
+  } finally {
+    updating = false;
+    $('file').disabled = false;
+    ready = false;
+    document.querySelector('progress').hidden = true;
+    refresh();
+  }
+});
+// Instant device feedback. Serialize saves and batch slider changes to avoid repeated NVS writes.
+let appearanceBusy = false,
+  saveTimer,
+  previewTimer,
+  previewPending = false;
+const pendingAppearance = new Set();
+async function saveAppearance() {
+  if (appearanceBusy || !pendingAppearance.size) return;
+  const keys = [...pendingAppearance];
+  pendingAppearance.clear();
+  appearanceBusy = true;
+  const fields = values('appearance');
+  const updates = Object.fromEntries(keys.filter((k) => k !== 'brightness').map((k) => [k, fields[k]]));
+  try {
+    if (Object.keys(updates).length) {
+      await post('deck', updates, '');
+      Object.assign(cfg, updates);
+    }
+    if (keys.includes('brightness')) {
+      await post('settings', { brightness: fields.brightness }, '');
+      net.brightness = fields.brightness;
+    }
+    put('saveState', '已自动保存');
+    mirror();
+  } catch (e) {
+    put('saveState', '保存失败，已重新读取');
+    try {
+      const a = await api('deck'),
+        b = await api('settings');
+      fill(
+        'appearance',
+        Object.fromEntries(
+          keys.filter((k) => !pendingAppearance.has(k)).map((k) => [k, k === 'brightness' ? b[k] : a[k]]),
+        ),
+      );
+      put('lightValue', $('appearance').elements.brightness.value + '%');
+    } catch {}
+    error(e);
+  } finally {
+    appearanceBusy = false;
+    if (pendingAppearance.size) {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(saveAppearance, 120);
+    }
+  }
+}
+function appearanceChange(e) {
+  const input = e.target;
+  if (!input.name || !input.checkValidity()) return;
+  pendingAppearance.add(input.name);
+  put('saveState', '正在保存…');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveAppearance, input.name === 'brightness' ? 450 : 65);
+}
+$('appearance').onsubmit = (e) => {
+  e.preventDefault();
+  saveAppearance();
+};
+$('appearance').onchange = appearanceChange;
+$('appearance').elements.brightness.oninput = (e) => {
+  put('lightValue', e.target.value + '%');
+  appearanceChange(e);
+  if (previewPending || !online) return;
+  previewPending = true;
+  previewTimer = setTimeout(async () => {
+    try {
+      await post('view', { brightness: +e.target.value }, '');
+    } catch {
+    } finally {
+      previewPending = false;
+    }
+  }, 75);
+};
+function pageSettings(order) {
+  const index = new Map(defaultPages);
+  const prev = +previewPage.value;
+  if (
+    !Array.isArray(order) ||
+    order.length !== index.size ||
+    new Set(order).size !== index.size ||
+    !order.every((id) => index.has(id))
+  )
+    order = [...index.keys()];
+  oledPages = order.map((id) => [id, index.get(id)]);
+  const startup = $('appearance').elements.start_page,
+    first = startup.value;
+  previewPage.replaceChildren(
+    ...oledPages.map(([id, name], i) => new Option(String(i + 1).padStart(2, '0') + ' · ' + name, id)),
+  );
+  startup.replaceChildren(...oledPages.map(([id, name]) => new Option(name, id)));
+  startup.value = first;
+  startup.syncChoice?.();
+  previewPage.value = String(prev);
+  previewPage.syncChoice?.();
+  previewStyles();
+  $('pageOrder').innerHTML = oledPages
+    .map(
+      ([id, name], i) =>
+        `<div class="pageItem"><button data-page="${id}" type="button" class="${id === d.current_page ? 'selected' : ''}"><small>${String(i + 1).padStart(2, '0')}</small>${name}</button><button type="button" data-from="${i}" data-shift="-1" aria-label="上移${name}" ${i ? '' : 'disabled'}>↑</button><button type="button" data-from="${i}" data-shift="1" aria-label="下移${name}" ${i + 1 === order.length ? 'disabled' : ''}>↓</button></div>`,
+    )
+    .join('');
+}
+async function savePages(pages) {
+  await post('view', { pages }, '顺序已保存');
+  cfg.pages = pages;
+  pageSettings(pages);
+}
+$('pageOrder').onclick = async (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  try {
+    if (btn.dataset.page != null) {
+      const page = +btn.dataset.page;
+      await post('view', { page }, '');
+      previewPage.value = String(page);
+      previewStyles();
+      previewPage.syncChoice();
+      setTimeout(refresh, 180);
+      return;
+    }
+    const i = +btn.dataset.from,
+      j = i + Number(btn.dataset.shift);
+    const ids = oledPages.map((p) => p[0]);
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await savePages(ids);
+  } catch (e) {
+    error(e);
+  }
+};
+action('resetOrder', () => savePages(defaultPages.map((p) => p[0])));
+
+// Signed corrections on the screen. Preserve the original NVS convention (subtract an offset).
+let savedCal = {};
+function loadCalibration(cal) {
+  savedCal = Object.fromEntries(Object.keys(calKeys).map((k) => [k, cal[k] ?? 0]));
+  fill('calibration', Object.fromEntries(Object.entries(savedCal).map(([k, v]) => [k, -v])));
+  renderCalibration();
+}
+function renderCalibration() {
+  for (const [k, key] of Object.entries(calKeys)) {
+    const voltage = key === 'vout';
+    let raw = d['raw_' + key],
+      value;
+    if (voltage) {
+      const active = k === 'vout' ? d.profile === 1 : d.profile === 2;
+      if (active && !d.vout_estimated) value = k === 'vout' ? d.dell_volts : d.linear_volts;
+      if (active && !d.vout_estimated && raw === 0) value = 0;
+    } else if (Number.isFinite(raw)) value = ((raw << 21) >> 21) * Math.pow(2, (raw << 16) >> 27);
+    else if (Number.isFinite(d[key])) value = d[key] + (savedCal[k] ?? 0);
+    const shift = $('calibration').elements[k].valueAsNumber;
+    const result = voltage ? (value === 0 ? 0 : Math.max(0, value + shift)) : value + shift;
+    put('source-' + k, fmt(value, voltage ? 3 : 2));
+    put('adjust-' + k, fmt(result, voltage ? 3 : 2));
+  }
+}
+$('calibration').oninput = renderCalibration;
+$('resetCal').onclick = () => {
+  fill('calibration', Object.fromEntries(Object.keys(calLabels).map((k) => [k, k === 'vout' ? -0.383 : 0])));
+  renderCalibration();
+  toast('已填入默认偏移，保存后生效');
+};
+submit('calibration', async () => {
+  const data = Object.fromEntries(Object.entries(values('calibration')).map(([k, v]) => [k, -v]));
+  const { linear_offset, temp3_offset, ...cal } = data;
+  const extras = { linear_offset, temp3_offset };
+  const changed = Object.keys(extras).some((k) => extras[k] !== savedCal[k]);
+  if (changed) await post('deck', extras, '');
+  try {
+    await post('cal', cal, '');
+  } catch (e) {
+    if (changed)
+      await post('deck', { linear_offset: savedCal.linear_offset, temp3_offset: savedCal.temp3_offset }, '');
+    throw e;
+  }
+  Object.assign(cfg, extras);
+  loadCalibration(data);
+  toast('校准已保存');
+});
+function fanBlock() {
+  if (updating) return '正在升级，请等待控制板重新启动。';
+  if (!online) return '设备未连接，请检查网络并等待重连。';
+  if (d.state === 'FAULT') return '输出已锁定。请先排除故障。';
+  if (d.state === 'OFF') return '待机时可以预设目标。开启输出并就绪后，请再次点击写入，设备不会自动调速。';
+  if (d.state !== 'ON' || !d.pwr_ok) return '正在等待输出就绪，请稍后再试。';
+  if (!d.pmbus_online) return 'PMBus 离线，请检查通信状态。';
+  if (d.fan_mode === 'rpm') return '电源报告风扇使用 RPM 模式，无法写入百分比。';
+  return '';
+}
+function renderFan() {
+  const why = fanBlock();
+  if (!online || d.state !== 'ON' || !d.pwr_ok || !d.pmbus_online) lastFan = null;
+  const hint =
+    d.fan_mode === 'd495'
+      ? 'D495E-S1 兼容调速，无需开启扩展采样。'
+      : d.fan_mode === 'percent'
+        ? '风扇已报告百分比模式。'
+        : '写入前会检测百分比调速能力。';
+  put('fanSpeed', '实测 ' + fmt(d.fan, 0, ' RPM'));
+  const target = [];
+  if (lastFan !== null) target.push(`已发送 ${lastFan}%`);
+  if (Number.isFinite(d.fan_target))
+    target.push('回读 ' + fmt(d.fan_target, 0, d.fan_mode === 'rpm' ? ' RPM' : '%'));
+  put('fanTarget', target.join(' · ') || '尚无目标回读');
+  put('fanWrite', why ? '查看原因' : '写入目标');
+  $('fanWrite').classList.toggle('primary', !why);
+  put('fanNote', why || hint + '可设置 0–100%，0% 表示交还系统自动温控。');
+}
+$('fanSlider').oninput = (e) => ($('fanForm').elements.percent.value = e.target.value);
+$('fanForm').elements.percent.oninput = (e) => ($('fanSlider').value = e.target.value);
+function renderNetworkName() {
+  const fields = $('network').elements,
+    n = +fields.suffix_len.value;
+  const suffix = n && d.device_id ? '_' + d.device_id.slice(-n) : '';
+  const next = fields.ap_ssid.value + suffix;
+  put(
+    'namePreview',
+    `重启后热点名称 ${next} · ${new TextEncoder().encode(next).length}/32 字节 · 设备热点开关控制 192.168.4.1`,
+  );
+}
+$('network').oninput = renderNetworkName;
+$('network').onchange = renderNetworkName;
+action('scan', async () => {
+  const btn = $('scan');
+  btn.disabled = true;
+  put('scan', '扫描中…');
+  show('networkList', false);
+  try {
+    let res = await api('scan', {});
+    for (let i = 0; res.busy && i < 30; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      res = await api('scan');
+    }
+    if (res.busy) throw Error('扫描超时，请重试');
+    if (!Array.isArray(res.networks)) throw Error('无线扫描返回异常，请重启后重试');
+    if (!res.networks.length) return toast('没有发现 2.4 GHz 网络。ESP32-C3 只支持 2.4 GHz，可手动输入名称');
+    $('ssidList').replaceChildren(
+      new Option('选择附近 Wi-Fi', ''),
+      ...res.networks.map(
+        (n) => new Option(`${n.name} · ${n.signal} dBm · ${n.locked ? '加密' : '开放'}`, n.name),
+      ),
+    );
+    $('ssidList').syncChoice();
+    show('networkList', true);
+    openChoices($('ssidList'));
+  } finally {
+    btn.disabled = false;
+    put('scan', '扫描 Wi-Fi');
+  }
+});
+$('ssidList').onchange = () => {
+  const el = $('network').elements;
+  if (!$('ssidList').value) return;
+  el.sta_ssid.value = $('ssidList').value;
+  el.wifi_enabled.checked = true;
+  el.sta_pass.value = '';
+  el.sta_pass.focus();
+};
+function securityState() {
+  for (const id of ['oldField', 'logout', 'disablePassword']) show(id, !!net.password_set);
+  $('security').elements.password.required = !!net.password_set;
+  put(
+    'passwordNote',
+    demo
+      ? '离线演示不保存密码。'
+      : net.password_set
+        ? '密码保护已开启。修改密码后，其他已登录设备需重新登录。'
+        : '当前未设置后台密码。设置后，访问后台、开关输出及升级都需先登录。',
+  );
+}
+submit('security', async () => {
+  if (demo) return toast('离线演示不保存密码');
+  const { password, next, verify, remove } = values('security');
+  if (remove) {
+    if (!(await dialog('关闭后台密码？', '可访问设备网络的人将可以控制电源。', '确认关闭', true))) return;
+  } else {
+    const n = new TextEncoder().encode(next).length;
+    if (n < 8 || n > 64) throw Error('请输入 8–64 字节的新密码');
+    if (verify !== next) throw Error('两次输入的新密码不同');
+  }
+  await post('password', { password, next, remove }, remove ? '已关闭密码保护' : '后台密码已保存');
+  $('security').reset();
+  net.password_set = !remove;
+  securityState();
+});
+action('logout', async () => {
+  await post('logout', {}, '');
+  location.reload();
+});
+
+// Draw the theme from the toggle, with a short color fade on older WebViews.
+const root = document.documentElement,
+  reduced = matchMedia('(prefers-reduced-motion: reduce)');
+function themeIcon() {
+  $('mode').firstElementChild.innerHTML = svg(root.classList.contains('dark') ? 'sun' : 'moon');
+}
+try {
+  root.classList.toggle('dark', localStorage.getItem('deck-mode') === 'dark');
+} catch {}
+themeIcon();
+$('mode').onclick = () => {
+  const flip = () => {
+    const dark = root.classList.toggle('dark');
+    try {
+      localStorage.setItem('deck-mode', dark ? 'dark' : 'light');
+    } catch {}
+    themeIcon();
+    chart();
+  };
+  if (reduced.matches) return flip();
+  if (!document.startViewTransition) {
+    root.classList.add('fadeTheme');
+    flip();
+    setTimeout(() => root.classList.remove('fadeTheme'), 340);
+    return;
+  }
+  const r = $('mode').getBoundingClientRect();
+  root.style.setProperty('--tx', r.left + r.width / 2 + 'px');
+  root.style.setProperty('--ty', r.top + r.height / 2 + 'px');
+  document.startViewTransition(flip);
+};
+// Native selects carry form values. A shared keyboard- and touch-accessible list handles interaction.
+const menu = document.createElement('div');
+menu.id = 'choices';
+menu.hidden = true;
+menu.setAttribute('role', 'listbox');
+document.body.append(menu);
+let owner = null,
+  cursor = -1;
+function closeChoices() {
+  if (owner) {
+    owner.trigger.setAttribute('aria-expanded', 'false');
+    owner.trigger.removeAttribute('aria-activedescendant');
+  }
+  owner = null;
+  menu.hidden = true;
+}
+function highlight(i) {
+  if (!owner || !owner.options.length) return;
+  cursor = Math.min(Math.max(i, 0), owner.options.length - 1);
+  Array.from(menu.children).forEach((el, k) => el.classList.toggle('focus', k === cursor));
+  owner.trigger.setAttribute('aria-activedescendant', 'opt' + cursor);
+  const item = menu.children[cursor];
+  if (item.offsetTop < menu.scrollTop) menu.scrollTop = item.offsetTop;
+  else if (item.offsetTop + item.offsetHeight > menu.scrollTop + menu.clientHeight)
+    menu.scrollTop = item.offsetTop + item.offsetHeight - menu.clientHeight;
+}
+function pick(i) {
+  const el = owner;
+  if (!el || el.options[i]?.disabled) return;
+  closeChoices();
+  el.selectedIndex = i;
+  el.syncChoice();
+  el.trigger.focus({ preventScroll: true });
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+function openChoices(el) {
+  if (owner === el) {
+    closeChoices();
+    return;
+  }
+  closeChoices();
+  if (el.disabled || !el.options.length) return;
+  owner = el;
+  el.trigger.focus({ preventScroll: true });
+  el.trigger.setAttribute('aria-expanded', 'true');
+  menu.replaceChildren(
+    ...Array.from(el.options, (opt, i) => {
+      const item = document.createElement('div');
+      item.id = 'opt' + i;
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(opt.selected));
+      item.textContent = opt.text;
+      item.onclick = () => pick(i);
+      return item;
+    }),
+  );
+  const rect = el.trigger.getBoundingClientRect(),
+    space = innerHeight - rect.bottom - 12,
+    above = space < 200 && rect.top > space;
+  menu.anchor = rect.top;
+  menu.style.minWidth = Math.min(innerWidth - 24, Math.max(rect.width, 154)) + 'px';
+  menu.style.maxHeight = Math.max(70, Math.min(305, above ? rect.top - 14 : space)) + 'px';
+  menu.hidden = false;
+  menu.style.left = Math.max(12, Math.min(rect.left, innerWidth - menu.offsetWidth - 12)) + 'px';
+  menu.style.top = (above ? rect.top - menu.offsetHeight - 5 : rect.bottom + 5) + 'px';
+  highlight(el.selectedIndex);
+}
+for (const el of all('select')) {
+  const field = document.createElement('span');
+  field.className = 'choice';
+  field.tabIndex = 0;
+  field.setAttribute('role', 'combobox');
+  field.setAttribute('aria-controls', 'choices');
+  field.setAttribute('aria-expanded', 'false');
+  field.setAttribute(
+    'aria-label',
+    el.getAttribute('aria-label') || el.parentElement.firstChild.textContent.trim() || el.name || '选择',
+  );
+  el.trigger = field;
+  el.hidden = true;
+  el.after(field);
+  el.syncChoice = () => (field.textContent = el.selectedOptions[0]?.text || '请选择');
+  el.syncChoice();
+  el.addEventListener('change', el.syncChoice);
+  field.onclick = (e) => {
+    e.preventDefault();
+    openChoices(el);
+  };
+  field.onkeydown = (e) => {
+    if (e.key === 'Tab') {
+      closeChoices();
+      return;
+    }
+    if (![' ', 'Enter', 'Escape', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    if (e.key === 'Escape') return closeChoices();
+    if (owner !== el) return openChoices(el);
+    if (e.key === 'Enter' || e.key === ' ') return pick(cursor);
+    highlight(
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? el.options.length - 1
+          : cursor + (e.key === 'ArrowUp' ? -1 : 1),
+    );
+  };
+}
+document.addEventListener('pointerdown', (e) => {
+  if (owner && !menu.contains(e.target) && !owner.trigger.contains(e.target)) closeChoices();
+});
+window.addEventListener('resize', closeChoices);
+window.addEventListener('scroll', () => {
+  if (!owner) return;
+  const r = owner.trigger.getBoundingClientRect();
+  if (Math.abs(r.top - menu.anchor) > 3) closeChoices();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    clearTimeout(timer);
+    refresh();
+  }
+});
+window.addEventListener('hashchange', () => go(location.hash.slice(1)));
+go(location.hash.slice(1));
+refresh();

@@ -1,0 +1,18 @@
+/build/
+/release/
+/.vscode/
+__pycache__/
+*.pyc
+sdkconfig.old
+
+# Local build output and private machine configuration
+/sdkconfig
+/sdkconfig.old
+/build/
+/release/
+/.vscode/
+
+# Internal handoff and unpublished design drafts
+/docs/交接文档.md
+/docs/legacy/
+/HARDWARE-NOTES.md

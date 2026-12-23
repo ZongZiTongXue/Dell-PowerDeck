@@ -1,0 +1,13 @@
+#pragma once
+#include "driver/i2c_master.h"
+#include "telemetry.h"
+
+void pmbus_prepare(i2c_master_bus_handle_t bus);
+esp_err_t pmbus_start(void);
+void pmbus_snapshot(pmbus_data_t *out);
+void pmbus_refresh(void);
+esp_err_t pmbus_clear_faults(void);
+typedef enum { FAN_PROBE, FAN_PERCENT, FAN_D495, FAN_RPM } fan_mode_t;
+fan_mode_t pmbus_fan_mode(const pmbus_data_t *d);
+esp_err_t pmbus_write_fan_percent(uint8_t percent);
+void pmbus_status_to_str(uint16_t status_word, char *out, size_t out_size);
