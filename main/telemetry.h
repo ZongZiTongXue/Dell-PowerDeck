@@ -5,6 +5,13 @@
 #include "settings.h"
 #include "psu_ctrl.h"
 
+// Earliest pending stop. A clock-based task cannot predict a deadline before sync.
+typedef enum { STOP_NONE, STOP_SYNC, STOP_COUNTDOWN, STOP_TIMER, STOP_CONDITION, STOP_LIMIT } stop_source_t;
+typedef struct {
+    stop_source_t source;
+    uint32_t seconds;
+} shutdown_t;
+
 // The index also identifies the raw word. Missing measurements are NAN, never zero.
 enum {
     VIN,

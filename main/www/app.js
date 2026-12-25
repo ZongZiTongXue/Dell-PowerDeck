@@ -14,6 +14,7 @@ const iconPaths = {
   clock: 'M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20 M12 6v6l4 2',
   pulse: 'M2 12h5l3-9 4 18 3-9h5',
   settings: 'M3 6h4m4 0h10M3 18h10m4 0h4M7 3h4v6H7zM13 15h4v6h-4z',
+  download: 'M4 15v5h16v-5M12 3v13m-6-6 6 6 6-6',
   upload: 'M4 15v5h16v-5M12 16V3m-6 6 6-6 6 6',
   power: 'M12 2v10 M6.5 5a9 9 0 1 0 11 0',
   stop: 'M4 4h16v16H4z M9 9h6v6H9z',
@@ -56,7 +57,7 @@ for (const [id, ids] of [
     )
     .join('');
 const demo = location.protocol === 'file:',
-  styles = ['输入 / 输出', '大字仪表', '复古窗口', '像素风格', '九项数据', '双路功率'],
+  styles = ['输入 / 输出', '大字仪表', '复古窗口', '英文像素', '九项数据', '双路功率'],
   profiles = ['自动识别', 'D495E-S1', '标准 LINEAR16', '只看原始电压'];
 const events = [
   '下一页',
@@ -439,7 +440,7 @@ let d = {},
   trendRetryAt = 0,
   energyUnit = 'Wh';
 const sampleData = {
-  fw: '3.0.0',
+  fw: '3.1.0',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',
@@ -656,8 +657,7 @@ function simulate(path, body, del) {
         status_temperature: 0,
       });
     } else if (path === 'countdown') {
-      sampleData.cd_active = !del;
-      sampleData.cd_remaining = body.seconds;
+      mock.stopAt = del ? 0 : performance.now() + body.seconds * 1000;
     } else if (path === 'tasks/clear') mock.tasks = { period: [], condition: [] };
     else if (action === 'add') mock.tasks[kind].push({ ...body, id: Date.now(), enabled: true });
     else if (action === 'delete') mock.tasks[kind] = mock.tasks[kind].filter((t) => t.id !== body.id);
@@ -705,6 +705,12 @@ function simulate(path, body, del) {
   sampleData.cpu_max_mhz = eco ? 80 : 160;
   if (sampleData.state === 'ON')
     sampleData.output_seconds = Math.floor((performance.now() - demoOutputStart) / 1000);
+  if (mock.stopAt != null) {
+    sampleData.cd_remaining = Math.max(0, Math.ceil((mock.stopAt - performance.now()) / 1000));
+    sampleData.cd_active = sampleData.cd_remaining > 0;
+    sampleData.shutdown_source = sampleData.cd_active ? 'countdown' : 'none';
+    sampleData.shutdown_remaining = sampleData.cd_remaining;
+  }
   sampleData.time = Date.now() / 1000;
   sampleData.uptime = 26532 + Math.floor(performance.now() / 1000);
   sampleData.chip_temp_seq = 1 + Math.floor(performance.now() / 2000);
@@ -974,10 +980,12 @@ function render() {
   $('level').style.width = load + '%';
   $('level').className = load >= 85 ? 'load-hot' : load >= 60 ? 'load-warm' : 'load-cool';
   const outputTime = [d.state === 'ON' ? '本次输出时长' : '上次输出时长', duration(d.output_seconds)];
+  const source = { countdown: '倒计时关机', timer: '定时关机', condition: '条件关机', limit: '输出上限' }[d.shutdown_source];
+  const remaining = source ? [[source + '剩余', duration(d.shutdown_remaining)]] :
+    d.shutdown_source === 'sync' ? [['定时关机', '待校时']] :
+    d.limit_reached ? [['连续输出', '到时已关闭']] : [];
   rows('signals', [
-    ...(d.limit_reached || d.limit_remaining
-      ? [['连续输出', d.limit_reached ? '到时已关闭' : span(d.limit_remaining)]]
-      : []),
+    ...remaining,
     ['交流输入', d.ac_ok ? '正常' : '异常', d.ac_ok],
     ['输出就绪', d.pwr_ok ? '正常' : '未就绪', d.pwr_ok],
     ['PMBus', d.pmbus_online ? '在线' : '离线', d.pmbus_online],
@@ -999,7 +1007,7 @@ function render() {
       : cfg.max_minutes
         ? `连续输出上限 ${cfg.max_minutes} 分钟` +
           (d.limit_remaining ? ` · 剩余 ${span(d.limit_remaining)}` : '')
-        : '连续输出时间不限',
+        : '未设置连续输出上限',
   );
   put('countdown', d.cd_active ? span(d.cd_remaining) : '未启动');
   $('cancel').disabled = !d.cd_active;
@@ -1316,6 +1324,8 @@ if (demo) {
   }
 }
 let journal, journalBusy = false, group = 'errors', journalRetry = 0;
+const eventTime = (e) => e.utc ? new Date((e.utc + 28800) * 1000).toISOString().slice(0, 19).replace('T', ' ') : '未校时';
+const eventUnit = (e) => e.detail?.match(/(℃|W|A)$/)?.[0] || '';
 function paintJournal() {
   const box = $('journalRows');
   $('errTab').setAttribute('aria-pressed', group === 'errors');
@@ -1326,10 +1336,10 @@ function paintJournal() {
   if (!entries.length) box.textContent = group === 'errors' ? '暂无故障和告警' : '暂无自动化动作';
   for (const e of entries) {
     const row = document.createElement('div');
-    const when = e.utc ? new Date((e.utc + 28800) * 1000).toISOString().slice(0, 19).replace('T', ' ') : '未校时';
+    const when = eventTime(e);
     const detail = [e.task ? '#' + e.task : '', e.detail,
       e.duration ? '持续 ' + durationLabel(e) : '',
-      Number.isFinite(e.value) ? '触发值 ' + Number(e.value.toFixed(2)) + (e.detail.match(/(℃|W|A)$/)?.[0] || '') : '',
+      Number.isFinite(e.value) ? '触发值 ' + Number(e.value.toFixed(2)) + eventUnit(e) : '',
       e.fan != null ? (e.fan ? '目标至少 ' + e.fan + '%' : '自动调速') : ''].filter(Boolean).join(' · ');
     row.className = 'eventRow ' + group;
     row.innerHTML = '<code>' + safe(e.code) + '</code><strong>' + safe(e.title) + '</strong><time>' + when + '</time>' +
@@ -1353,7 +1363,12 @@ async function loadJournal() {
 }
 $('errTab').onclick = () => { group = 'errors'; paintJournal(); };
 $('actTab').onclick = () => { group = 'actions'; paintJournal(); };
-$('taskHistory').onclick = () => { group = 'actions'; paintJournal(); go('diagnostics'); };
+$('taskHistory').onclick = () => {
+  group = 'actions';
+  paintJournal();
+  go('diagnostics');
+  requestAnimationFrame(() => $('journal').scrollIntoView({block: 'start'}));
+};
 function go(id) {
   if (!Object.hasOwn(pages, id)) id = 'overview';
   tab = id;
@@ -1659,13 +1674,43 @@ submit('fanForm', async () => {
   renderFan();
   await refresh();
 });
-action('download', () => {
-  let a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' }));
-  a.download = 'PowerDeck-status.json';
+function downloadFile(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-});
+}
+action('download', () => downloadFile('PowerDeck-status.json', JSON.stringify(d, null, 2), 'application/json'));
+function csvField(value) {
+  let text = String(value ?? '');
+  if (typeof value === 'string' && /^\s*[=+@-]/.test(text)) text = "'" + text;
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+async function exportJournal(scope) {
+  if (!online || rebooting || updating) throw Error('请在设备连接恢复后导出日志');
+  $('exportLog').disabled = $('exportAll').disabled = true;
+  try {
+    const data = await api('events');
+    const kinds = scope === 'all' ? ['errors', 'actions'] : [scope];
+    const rows = [['类别', '北京时间', '代码', '事件', '任务编号', '详情', '触发值', '单位', '持续时间', '风扇目标']];
+    for (const kind of kinds) {
+      for (const e of data[kind]) {
+        rows.push([kind === 'errors' ? '故障与告警' : '自动化与恢复', eventTime(e), e.code, e.title,
+          e.task, e.detail, e.value, eventUnit(e), e.duration ? durationLabel(e) : '',
+          e.fan == null ? '' : e.fan ? e.fan + '%' : '自动调速']);
+      }
+    }
+    if (rows.length === 1) return toast('暂无可导出的日志', 'info');
+    const csv = rows.map((row) => row.map(csvField).join(',')).join('\r\n');
+    downloadFile('PowerDeck-' + scope + '.csv', '\uFEFF' + csv + '\r\n', 'text/csv;charset=utf-8');
+    toast('已导出 ' + (rows.length - 1) + ' 条记录');
+  } finally {
+    $('exportLog').disabled = $('exportAll').disabled = false;
+  }
+}
+action('exportLog', () => exportJournal(group));
+action('exportAll', () => exportJournal('all'));
 const timeStr = (h, m) => [h, m].map((i) => String(i).padStart(2, '0')).join(':');
 async function loadTasks() {
   const t = await api('tasks');
@@ -1870,6 +1915,7 @@ submit('update', async () => {
     return;
   if (!online || d.state !== 'OFF') throw Error('请先确认设备处于待机');
   const oldSlot = d.slot;
+  let verified = false;
   updating = true;
   renderClock();
   $('power').disabled = true;
@@ -1886,18 +1932,23 @@ submit('update', async () => {
       try {
         const check = await api('status');
         if (check.fw === read(48) && check.slot && check.slot !== oldSlot) {
-          toast('已连接至 v' + check.fw);
+          verified = true;
+          put('otaNote', '升级成功，正在加载 v' + check.fw + ' 控制台…');
           return;
         }
       } catch {}
     }
     throw Error('固件已提交，尚未确认新版本。请检查设备网络并重新连接。');
   } finally {
-    updating = false;
-    $('file').disabled = false;
-    ready = false;
-    document.querySelector('progress').hidden = true;
-    refresh();
+    if (verified) {
+      location.reload();
+    } else {
+      updating = false;
+      $('file').disabled = false;
+      ready = false;
+      document.querySelector('progress').hidden = true;
+      refresh();
+    }
   }
 });
 // Instant device feedback. Serialize saves and batch slider changes to avoid repeated NVS writes.

@@ -17,7 +17,8 @@ typedef struct {
     boot_phase_t boot;
     uint8_t saver, recovery; // 255 waits for a prerequisite, 1..60 counts down
     const char *recovery_wait; // static interlock message
-    uint32_t idle_ms, output_seconds, limit_seconds;
+    uint32_t idle_ms, output_seconds;
+    shutdown_t shutdown;
     uint32_t elapsed, alarm;
     char sta_ip[16], ap_ip[16], ssid[33]; // Name of the interface shown on the network page
     bool sta_enabled, network_started, wifi_notice;

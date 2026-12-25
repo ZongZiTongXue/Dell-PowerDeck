@@ -268,6 +268,10 @@ static esp_err_t api_status(httpd_req_t *req)
     cJSON_AddStringToObject(r, "recovery_wait", psu_recovery_wait());
     cJSON_AddBoolToObject(r, "oled", ui_ready());
     cJSON_AddNumberToObject(r, "limit_remaining", psu_limit_seconds());
+    shutdown_t stop = sched_next_shutdown();
+    static const char *const sources[] = {"none", "sync", "countdown", "timer", "condition", "limit"};
+    cJSON_AddStringToObject(r, "shutdown_source", sources[stop.source]);
+    cJSON_AddNumberToObject(r, "shutdown_remaining", stop.seconds);
     cJSON_AddBoolToObject(r, "limit_reached", psu_limit_reached());
     uint32_t session = psu_output_seconds();
     add_sample(r, "output_seconds", session == UINT32_MAX ? NAN : (double)session);

@@ -22,6 +22,7 @@ void sched_fan_resume(void);
 esp_err_t sched_fan_standby(uint8_t percent);
 
 /* Countdown auto-shutdown (thread safe: web handler may call these) */
+shutdown_t sched_next_shutdown(void);
 void sched_countdown_set(uint32_t seconds);
 void sched_countdown_cancel(void);
 void sched_countdown_get(bool *active, uint32_t *remaining);

@@ -25,6 +25,7 @@ static bool s_cond_fired[MAX_COND_TASKS];
 
 static volatile bool s_cd_active;
 static int64_t s_cd_deadline_us;
+static shutdown_t s_schedule; // protected by s_cd_mux, shared with HTTP readers
 static portMUX_TYPE s_cd_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static fan_status_t fan = {.sent = -1};
@@ -137,6 +138,7 @@ void sched_init(void)
     memset(s_period_last_min, 0, sizeof(s_period_last_min));
     memset(s_cond_since_ms, 0, sizeof(s_cond_since_ms));
     memset(s_cond_fired, 0, sizeof(s_cond_fired));
+    s_schedule = (shutdown_t){0};
     s_last_ms = 0;
 }
 
@@ -187,6 +189,53 @@ static bool repeat_matches(uint8_t repeat, uint8_t weekdays, const struct tm *tm
     }
 }
 
+static void consider(shutdown_t *next, stop_source_t source, uint32_t seconds)
+{
+    if (next->source == STOP_NONE || next->source == STOP_SYNC || seconds < next->seconds)
+        *next = (shutdown_t){source, seconds};
+}
+
+shutdown_t sched_next_shutdown(void)
+{
+    taskENTER_CRITICAL(&s_cd_mux);
+    shutdown_t next = s_schedule;
+    if (s_cd_active) {
+        int64_t us = s_cd_deadline_us - esp_timer_get_time();
+        consider(&next, STOP_COUNTDOWN, us > 0 ? (uint32_t)((us + 999999) / 1000000) : 0);
+    }
+    taskEXIT_CRITICAL(&s_cd_mux);
+    uint32_t limit = psu_limit_seconds();
+    if (limit) consider(&next, STOP_LIMIT, limit);
+    return next;
+}
+
+// Called after firing this minute's tasks. Beijing time has no daylight-saving transitions.
+static void consider_timer(shutdown_t *next, const period_task_t *tk, const struct tm *now, bool valid)
+{
+    bool period = tk->type == PTASK_PERIOD;
+    if (!tk->enabled || (!period && (tk->type != PTASK_OFF || tk->fired))) return;
+    int start = tk->start_hour * 60 + tk->start_minute;
+    int end = period ? tk->end_hour * 60 + tk->end_minute : start;
+    if (period && start == end) return;
+    if (!valid) {
+        if (next->source == STOP_NONE) next->source = STOP_SYNC;
+        return;
+    }
+    int current = (now->tm_hour * 60 + now->tm_min) * 60 + now->tm_sec;
+    int length = (end - start + 1440) % 1440 * 60;
+    for (int offset = 0; offset <= 7; ++offset) {
+        int left = offset * 86400 + end * 60 - current;
+        if (left <= 0) continue;
+        // A one-shot period may only stop after its own start has fired.
+        if (period && tk->repeat == PREPEAT_ONCE && !tk->fired && left <= length) continue;
+        struct tm day = *now;
+        day.tm_wday = (now->tm_wday + offset + (start > end ? 6 : 0)) % 7;
+        if (!repeat_matches(tk->repeat, tk->weekdays, &day)) continue;
+        consider(next, STOP_TIMER, (uint32_t)left);
+        break;
+    }
+}
+
 /* returns true if the task should be disabled after this firing */
 static bool fire_period_task(period_task_t *tk)
 {
@@ -233,6 +282,9 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
         memset(s_cond_since_ms, 0, sizeof s_cond_since_ms);
         memset(s_cond_fired, 0, sizeof s_cond_fired);
         settings_unlock();
+        taskENTER_CRITICAL(&s_cd_mux);
+        if (s_schedule.source == STOP_CONDITION) s_schedule = (shutdown_t){0};
+        taskEXIT_CRITICAL(&s_cd_mux);
         was_on = false;
     }
     if (psu_on) was_on = true;
@@ -265,6 +317,7 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
         memset(s_cond_since_ms, 0, sizeof(s_cond_since_ms));
         memset(s_cond_fired, 0, sizeof(s_cond_fired));
     }
+    shutdown_t next = {0};
     /* ---------- condition tasks ---------- */
     int rule = -1;
     if (psu_on && pm && pm->online) {
@@ -295,7 +348,10 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
                 ESP_LOGI(TAG, "condition task #%lu satisfied (%.2f, sustained timer started)",
                          (unsigned long)ct->id, v);
             }
-            if (now_ms - s_cond_since_ms[i] >= duration_seconds(ct) * 1000u) {
+            uint32_t held = now_ms - s_cond_since_ms[i], required = duration_seconds(ct) * 1000u;
+            if (held < required && ct->action == CACTION_SHUTDOWN)
+                consider(&next, STOP_CONDITION, (required - held + 999u) / 1000u);
+            if (held >= required) {
                 if (!s_cond_fired[i]) {
                     events_add((event_t){.kind = ct->action == CACTION_FAN ? EV_FAN : EV_CONDITION,
                         .id = ct->id, .threshold = ct->threshold, .measured = v, .duration = ct->duration,
@@ -382,5 +438,11 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
             settings_save();
         }
     }
+    app_settings_t *settings = settings_get();
+    for (int i = 0; i < settings->period_count; ++i)
+        consider_timer(&next, &settings->period_tasks[i], &tm_now, time_valid);
+    taskENTER_CRITICAL(&s_cd_mux);
+    s_schedule = next;
+    taskEXIT_CRITICAL(&s_cd_mux);
     settings_unlock();
 }

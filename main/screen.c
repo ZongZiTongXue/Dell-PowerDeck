@@ -331,7 +331,6 @@ static void pixel_pair(u8g2_t *g, const screen_t *s, int row, const char *value)
         return;
     }
     if (s->page == PAGE_NET && !row) value = *s->sta_ip ? "STA ONLINE" : *s->ap_ip ? "AP MODE" : "OFFLINE";
-    if (s->page == PAGE_SESSION && row == 2 && !s->cfg.max_minutes) value = "NO LIMIT";
     for (const char *p = value; *p; p++) if ((unsigned char)*p >= 128) { u8g2_SetFont(g, BODY); break; }
     line_band(g, s, 44, 84, y + 12, *value ? value : "--", 0, y, y + 16);
 }
@@ -493,9 +492,10 @@ static void details(u8g2_t *g, const screen_t *s)
         pair(g, s, 0, s->state == PSU_STATE_ON ? "本次" : "上次", b);
         screen_duration(b, s->sys.uptime);
         pair(g, s, 1, "开机", b);
-        if (!s->cfg.max_minutes) strcpy(b, "不限");
-        else if (s->state == PSU_STATE_ON) screen_duration(b, s->limit_seconds);
-        else strcpy(b, "--");
+        if (s->shutdown.source == STOP_SYNC) strcpy(b, s->cfg.style == STYLE_PIXEL ? "WAIT SYNC" : "待校时");
+        else if (s->shutdown.source != STOP_NONE) screen_duration(b, s->shutdown.seconds);
+        else if (s->cfg.max_minutes) strcpy(b, "--");
+        else strcpy(b, s->cfg.style == STYLE_PIXEL ? "NO LIMIT" : "不限");
         pair(g, s, 2, "剩余", b);
         break;
     case PAGE_SYSTEM: {
@@ -719,6 +719,80 @@ static void screensaver(u8g2_t *g, uint32_t ms)
         u8g2_DrawHLine(g, left, top + n - 1, n);
     }
 }
+// Invert only the title strip. The message and readings stay legible on both frames.
+static void notice(u8g2_t *g, const screen_t *s)
+{
+    const event_t *e = &s->event;
+    bool stop = event_sticky(e), fan = e->kind == EV_FAN;
+    bool ready = e->kind == EV_RECOVERED || e->kind == EV_RESTORED;
+    char title[32] = "联网成功", detail[96] = "", status[48] = "";
+    if (e->kind) event_text(e, title, detail);
+    bool invert = (s->elapsed / 600u) % 2 == 0;
+    if (invert) {
+        u8g2_DrawRBox(g, 0, 0, 128, 15, 2);
+        u8g2_SetDrawColor(g, 0);
+    } else u8g2_DrawRFrame(g, 0, 0, 128, 15, 2);
+    icon(g, !e->kind ? PAGE_NET : ready ? PAGE_INPUT : fan || e->kind == EV_FAN_FAILED ? PAGE_THERMAL : PAGE_SESSION, 5, 2);
+    u8g2_SetFont(g, BODY);
+    line(g, s, 18, 76, 12, title, 1);
+    u8g2_DrawVLine(g, 96, 3, 9);
+    u8g2_SetFont(g, TINY);
+    line(g, s, 97, 30, 11, !e->kind ? "WIFI" : ready ? (e->kind == EV_RECOVERED ? "AC" : "BOOT") :
+         fan || e->kind == EV_FAN_FAILED ? "FAN" : stop ? "OFF" : e->kind == EV_TIMER_ON ? "ON" : "AC", 1);
+    u8g2_SetDrawColor(g, 1);
+
+    if (ready && s->pwr_ok) {
+        u8g2_DrawCircle(g, 20, 39, 16, U8G2_DRAW_ALL);
+        for (int dy = -1; dy <= 1; ++dy) {
+            u8g2_DrawLine(g, 11, 39 + dy, 17, 45 + dy);
+            u8g2_DrawLine(g, 17, 45 + dy, 29, 33 + dy);
+        }
+        u8g2_SetFont(g, LABEL);
+        line(g, s, 40, 87, 37, detail, 1);
+        u8g2_DrawHLine(g, 44, 42, 79);
+        u8g2_SetFont(g, TINY);
+        if (s->pm.online && isfinite(s->pm.val[VOUT])) {
+            char volts[32];
+            voltage(volts, &s->pm, "V");
+            if (isfinite(s->pm.val[POUT])) snprintf(status, sizeof status, "%s  %.1fW", volts, (double)s->pm.val[POUT]);
+            else strcpy(status, volts);
+        } else strcpy(status, "PWR_OK");
+        line(g, s, 39, 89, 56, status, 1);
+        return;
+    }
+    const char *hint = "";
+    if (!e->kind) {
+        strcpy(detail, s->ssid);
+        strcpy(status, s->sta_ip);
+        hint = "网页后台地址";
+    } else if (stop) {
+        strcpy(status, s->pwr_ok ? "等待输出关断" : "输出已关断");
+        hint = "单击收起";
+    } else if (fan) {
+        if (e->fan) snprintf(status, sizeof status, "目标至少 %u%%", e->fan);
+        else strcpy(status, "电源自动调速");
+        hint = "以实际转速为准";
+    } else if (ready || e->kind == EV_TIMER_ON) {
+        if (ready) strcpy(detail, "当前输出状态");
+        strcpy(status, s->pwr_ok ? "输出已就绪" : s->state == PSU_STATE_STARTING ? "正在启动" : "输出未就绪");
+    } else {
+        strcpy(status, detail);
+        strcpy(detail, e->kind == EV_FAN_FAILED ? "风扇控制" : "交流恢复");
+    }
+    u8g2_SetFont(g, BODY);
+    line(g, s, 2, 124, *hint ? 28 : 32, detail, 1);
+    u8g2_SetFont(g, LABEL);
+    if (u8g2_GetUTF8Width(g, status) > 124) u8g2_SetFont(g, BODY);
+    line(g, s, 2, 124, *hint ? 46 : 54, status, 1);
+    if (*hint) {
+        u8g2_SetFont(g, BODY);
+        int side = (128 - u8g2_GetUTF8Width(g, hint)) / 2 - 5;
+        u8g2_DrawHLine(g, 2, 56, side - 2);
+        u8g2_DrawHLine(g, 128 - side, 56, side - 2);
+        line(g, s, 1, 126, 61, hint, 1);
+    }
+}
+
 void screen_draw(u8g2_t *g, const screen_t *s)
 {
     u8g2_ClearBuffer(g);
@@ -736,30 +810,9 @@ void screen_draw(u8g2_t *g, const screen_t *s)
         line(g, s, 0, 128, 36, ota ? "正在更新固件" : "正在重启", 1);
         u8g2_SetFont(g, BODY);
         line(g, s, 0, 128, 55, ota ? "请保持供电" : "请稍候", 1);
-    } else if (s->event.kind || s->wifi_notice) {
-        char title[32] = "联网成功", detail[96] = "", status[48] = "";
-        if (s->event.kind) {
-            event_text(&s->event, title, detail);
-            if (event_sticky(&s->event)) strcpy(status, s->pwr_ok ? "等待输出关断" : "输出已关断");
-            else if (s->event.kind == EV_FAN) {
-                if (s->event.fan) snprintf(status, sizeof status, "目标至少 %u%%", s->event.fan);
-                else strcpy(status, "电源自动调速");
-            }
-        } else {
-            snprintf(detail, sizeof detail, "%s", s->ssid);
-            snprintf(status, sizeof status, "%s", s->sta_ip);
-        }
-        u8g2_SetFont(g, BODY);
-        u8g2_DrawBox(g, 0, 0, 128, 15);
-        u8g2_SetDrawColor(g, 0);
-        line(g, s, 1, 126, 12, title, 1);
-        u8g2_SetDrawColor(g, 1);
-        line(g, s, 1, 126, 30, detail, 1);
-        if (!s->event.kind) u8g2_SetFont(g, TINY);
-        line(g, s, 0, 128, 45, status, 1);
-        u8g2_SetFont(g, BODY);
-        line(g, s, 0, 128, 61, !s->event.kind ? "网页后台地址" : event_sticky(&s->event) ? "单击收起" : s->event.kind == EV_FAN ? "以实际转速为准" : "", 1);
-    } else if (s->saver) {
+    } else if (s->event.kind || s->wifi_notice)
+        notice(g, s);
+    else if (s->saver) {
         if (s->saver == 1) screensaver(g, s->idle_ms);
         return;
     } else if (s->page != PAGE_HOME)

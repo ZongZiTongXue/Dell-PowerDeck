@@ -381,6 +381,7 @@ int main(void)
     pm.val[POUT] = 5;
     sched_tick(40000, &pm, true);
     sched_tick(96000, &pm, true);
+    assert(sched_next_shutdown().source == STOP_CONDITION && sched_next_shutdown().seconds == 4);
     advance(1);
     assert(psu_ctrl_state() == PSU_STATE_ON);
     sched_tick(100000, &pm, true);
@@ -402,10 +403,15 @@ int main(void)
                                           .end_hour = 2,
                                           .enabled = true};
     sched_tick(101000, &pm, false);
+    assert(sched_next_shutdown().source == STOP_SYNC);
+    sched_countdown_set(90);
+    assert(sched_next_shutdown().source == STOP_COUNTDOWN && sched_next_shutdown().seconds == 90);
+    sched_countdown_cancel();
     advance(10);
     off();
     clock_ready = true;
     sched_tick(102000, &pm, false);
+    assert(sched_next_shutdown().source == STOP_TIMER && sched_next_shutdown().seconds == 10800);
     advance(10);
     assert(psu_ctrl_state() == PSU_STATE_ON);
     date.tm_hour = 2;
@@ -420,6 +426,10 @@ int main(void)
     advance(110);
     psu_output_limit(1);
     assert(psu_limit_seconds() == 60);
+    assert(sched_next_shutdown().source == STOP_LIMIT && sched_next_shutdown().seconds == 60);
+    sched_countdown_set(5);
+    assert(sched_next_shutdown().source == STOP_COUNTDOWN && sched_next_shutdown().seconds == 5);
+    sched_countdown_cancel();
     advance(59999);
     psu_output_limit(1);
     assert(psu_limit_seconds() == 1 && gpio[1]);
@@ -642,6 +652,27 @@ int main(void)
     assert(s_cd_active);
     ms++; sched_tick(ms, &pm, false);
     assert(!s_cd_active && last_event.kind == EV_COUNTDOWN);
+    shutdown_t next = {0};
+    period_task_t plan = {.enabled = true, .type = PTASK_ON, .start_hour = 22, .end_hour = 2};
+    date = (struct tm){.tm_hour = 1, .tm_min = 59, .tm_sec = 37, .tm_wday = 2};
+    consider_timer(&next, &plan, &date, true);
+    assert(next.source == STOP_NONE);
+    plan.type = PTASK_PERIOD;
+    consider_timer(&next, &plan, &date, true);
+    assert(next.seconds == 86423); // not started yet
+    plan.fired = true;
+    consider_timer(&next, &plan, &date, true);
+    assert(next.seconds == 23);
+    plan = (period_task_t){.enabled = true, .type = PTASK_OFF, .start_hour = 2,
+                            .repeat = PREPEAT_WEEKLY, .weekdays = 1 << 2};
+    next = (shutdown_t){0};
+    consider_timer(&next, &plan, &date, true);
+    assert(next.seconds == 23);
+    date.tm_hour = 2;
+    next = (shutdown_t){0};
+    consider_timer(&next, &plan, &date, true);
+    assert(next.seconds == 7 * 86400 - (59 * 60 + 37));
+    puts("PASS nearest shutdown, sync, countdown, limit, condition, weekly and overnight timer");
     puts("PASS AC recovery interlocks, cooldown, cancellation, overcurrent, cold boot, fast boot, memory");
     puts("PASS GPIO sequencing, debounce, interrupt, fault latch, OTA, condition timer, overnight schedule");
 }

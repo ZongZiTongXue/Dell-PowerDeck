@@ -1,7 +1,7 @@
 """Local-only UI regression. Playwright + Edge. No calls to a device."""
 from playwright.sync_api import sync_playwright
 from pathlib import Path
-import os
+import os,csv,io
 os.chdir(Path(__file__).resolve().parents[1])
 url=Path('main/www/index.html').resolve().as_uri()
 with sync_playwright() as pw:
@@ -68,15 +68,37 @@ with sync_playwright() as pw:
     assert '持续 8 小时' in page.locator('#condSummary').text_content()
     page.locator('#taskHistory').click();page.wait_for_selector('#journalRows .eventRow.actions')
     assert '262.4W' in page.locator('#journalRows').text_content()
+    page.wait_for_function('document.querySelector("#journal").getBoundingClientRect().top < innerHeight')
+    assert page.locator('#diagnostics > article:last-child').get_attribute('id')=='journal'
+    def export_log(button):
+        with page.expect_download() as result:
+            page.locator(button).click()
+        raw=result.value.path().read_bytes()
+        assert raw.startswith(b'\xef\xbb\xbf')
+        return list(csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))))
+    rows=export_log('#exportLog')
+    assert len(rows)==1 and rows[0]['代码']=='A802' and rows[0]['触发值']=='262.4'
+    assert rows[0]['持续时间']=='5 秒' and rows[0]['北京时间']=='2024-01-01 08:00:30'
+    assert len(export_log('#exportAll'))==3
+    page.mouse.move(0,0)
+    page.wait_for_selector('#toast',state='hidden')
     page.locator('#journal').screenshot(path='docs/previews/journal.png')
     page.locator('#errTab').click();assert '未校时' in page.locator('#journalRows').text_content()
+    rows=export_log('#exportLog')
+    assert [r['代码'] for r in rows]==['E003','P203'] and rows[1]['北京时间']=='未校时'
     page.locator('nav [data-go=automation]').click()
+    page.locator('#count button.primary').click()
+    page.wait_for_function('d.cd_active && d.shutdown_remaining<1800 && d.shutdown_remaining>1790')
+    assert '倒计时关机剩余' in page.locator('#signals').text_content()
+    page.locator('#cancel').click()
+    page.wait_for_function('!d.cd_active && d.shutdown_source==="none"')
     page.evaluate('sampleData.clock_ready=false;refresh()');page.wait_for_function('!timeReady()')
     assert page.locator('#period button').is_disabled() and '暂停' in page.locator('#clock').text_content()
     page.evaluate('sampleData.clock_ready=true;refresh()');page.wait_for_function('timeReady()')
     assert len(page.locator('#deviceTime').text_content())==8
     page.locator('nav [data-go=display]').click()
     assert page.locator('#styles label').count()==6
+    assert '英文像素' in page.locator('#styles').text_content()
     for i in range(12):
         page.locator('#nextPreview').click()
         assert page.evaluate('previewPage.selectedIndex')==(i+1)%12

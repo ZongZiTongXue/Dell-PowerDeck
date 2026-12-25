@@ -533,7 +533,7 @@ static void run_controller(deck_settings_t cfg)
             system_info_tick(now);
             s.sys = system_info_get();
             s.output_seconds = psu_output_seconds();
-            s.limit_seconds = psu_limit_seconds();
+            s.shutdown = sched_next_shutdown();
             s.elapsed = now - since;
             s.ac_ok = psu_ctrl_ac_ok();
             s.pwr_ok = psu_ctrl_pwr_ok();

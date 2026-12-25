@@ -8,13 +8,13 @@
 
 [🌐 项目官网](https://Dell.PowerDeck.DIY.Zztxa.Top) · [📦 固件下载](https://github.com/ZongZiTongXue/Dell-PowerDeck/releases/latest) · [📜 GPLv3](LICENSE)
 
-**当前版本 v3.0.0**　|　**硬件版本 六层板**　|　**参考电源 D495E-S1**
+**当前版本 v3.1.0**　|　**硬件版本 六层板**　|　**参考电源 D495E-S1**
 
 </div>
 
 > 🛠️ 面向 Dell 服务器电源的开源控制器固件。D495E-S1 是当前已适配的参考机型。其他型号需要核对引脚、电气电平、启动时序及 PMBus 行为，再启用对应配置。
 
-> ⚠️ v3.0.0 已通过固件构建和桌面模拟测试。本版上电、恢复和故障保护尚未在实机上验证。额定电压和功率读数请以电源与外部仪表为准。
+> ⚠️ v3.1.0 已通过固件构建和桌面模拟测试。本版上电、恢复和故障保护尚未在实机上验证。额定电压和功率读数请以电源与外部仪表为准。
 
 ## 功能亮点
 
@@ -37,14 +37,14 @@
 
 <table>
 <tr><td width="50%"><img src="docs/assets/powerdeck-board-overview.jpg" alt="Dell 电源控制板实物与 OLED" width="100%"><br><sub>实物与 OLED 总览。当前 PCB 为六层板。</sub></td><td width="50%"><img src="docs/assets/powerdeck-ui-input-output.jpg" alt="OLED 输入输出数据页面" width="100%"><br><sub>输入与输出分栏，包含电压、电流和功率。</sub></td></tr>
-<tr><td><img src="docs/assets/powerdeck-ui-power-exe.jpg" alt="OLED Power.EXE 像素风格页面" width="100%"><br><sub>Power.EXE 像素窗口风格。</sub></td><td><img src="docs/assets/powerdeck-ui-ac-warning.jpg" alt="OLED AC 输入异常提示页面" width="100%"><br><sub>AC 输入异常提示与故障代码。</sub></td></tr>
+<tr><td><img src="docs/assets/powerdeck-ui-power-exe.jpg" alt="OLED Power.EXE 复古窗口页面" width="100%"><br><sub>Power.EXE 像素窗口风格。</sub></td><td><img src="docs/assets/powerdeck-ui-ac-warning.jpg" alt="OLED AC 输入异常提示页面" width="100%"><br><sub>AC 输入异常提示与故障代码。</sub></td></tr>
 </table>
 
 ### 网页后台与更多屏幕样式
 
 <table>
 <tr><td><img src="docs/previews/overview-1440.png" alt="网页控制台首页" width="100%"><br>电源总览</td><td><img src="docs/previews/display-1440.png" alt="屏幕风格设置页面" width="100%"><br>屏幕与按键</td></tr>
-<tr><td><img src="docs/previews/oled-pages.png" alt="OLED 多种像素风格预览" width="100%"><br>OLED 风格与页面</td><td><img src="docs/previews/alarms.png" alt="故障告警提示预览" width="100%"><br>分级故障提示</td></tr>
+<tr><td><img src="docs/previews/oled-pages.png" alt="OLED 六种主题预览" width="100%"><br>OLED 风格与页面</td><td><img src="docs/previews/alarms.png" alt="故障告警提示预览" width="100%"><br>分级故障提示</td></tr>
 </table>
 
 **更多页面**　[风扇控制](docs/previews/fan.png) · [自动任务](docs/previews/automation-1440.png) · [高级诊断](docs/previews/spacing.png) · [设备设置](docs/previews/settings-1440.png) · [系统与关于](docs/previews/about-1440.png) · [低亮度屏保](docs/previews/saver.png)
@@ -52,9 +52,15 @@
 > 🖼️ 网页和 OLED 图片用于展示界面布局。网页截图和实际设备采样值可能不同。
 
 ---
-## v3.0.0 · 从关断原因查到触发时刻
+## v3.1.0 · 距离关机还有多久
 
-![自动关机、风扇联动和 Wi-Fi 联网提示](docs/previews/notifications.png)
+- ⏳ **看剩余时间**　设置 10 分钟倒计时后，打开 OLED「时长」页就能看到剩余秒数。如果另有 3 分钟后执行的定时关机，第三行会显示更早的 3 分钟。网页「电源总览」同步显示任务类型。
+- 💡 **看输出状态**　提示标题每 0.6 秒切换一次底色，正文保持稳定。交流恢复或上电启动后，面板检测到 PWR_OK 才会显示「输出已就绪」，并在有读数时显示电压和功率。
+- 📥 **导出 CSV**　在「高级诊断」底部选择「导出当前 CSV」或「导出全部 CSV」。时间按北京时间导出，尚未完成授时的记录标为「未校时」。
+
+![交流恢复、上电启动、自动关机、风扇联动和 Wi-Fi 联网提示](docs/previews/notifications.png)
+
+[查看条件关机标题闪烁动图](docs/previews/shutdown.gif)
 
 - 🛑 **关机后看原因**　在「自动任务」里设置输出功率、输入电流或温度阈值。条件关机、定时关机、倒计时结束和达到连续输出上限后，屏幕会保留原因。单击收起，不会开启输出。故障优先显示，重新启动输出后不再展示旧提示。
 - 🕒 **按秒、分钟或小时设置**　条件持续时间和关机倒计时都可选单位。条件填 0 时，下一轮检测到满足条件就执行。已保存的分钟规则沿用原单位。定时任务和条件任务可用图标暂停、启用和删除。
@@ -63,13 +69,13 @@
 
 ![系统事件日志示例](docs/previews/journal.png)
 
-### 像素风格 · 12 个页面
+### 英文像素 · 12 个页面
 
-![像素风格首页、输入输出、散热、能效、诊断与系统详情](docs/previews/pixel-pages.png)
+![英文像素首页、输入输出、散热、能效、诊断与系统详情](docs/previews/pixel-pages.png)
 
 ### 操作与显示
 
-![实机绘图库预览，像素风格、九项数据、Wi-Fi、AC 恢复、升级和重启](docs/previews/panel.png)
+![实机绘图库预览，英文像素、九项数据、Wi-Fi、AC 恢复、升级和重启](docs/previews/panel.png)
 
 - 🕹️ 在「屏幕与按键」选预览页，再点风格卡片。设备同时切换风格和页面，点当前风格也能跳页。启动页独立保存，故障和维护画面优先。
 - 🌡️ 九个温控点可分别调整。待机时也能在总览提交风扇目标，设备可能忽略指令或按自身温度调整。请观察实际 RPM。
@@ -96,7 +102,7 @@
 
 ## v2.4.0 单次输出计时、睡脸屏保与温控曲线
 
-**这次连续输出了多久？** 在 OLED「时长」页看第一行。PWR_OK 稳定后才开始计时，停机或故障后保留上次时长，下次输出就绪从零开始。自检不计入，断网或关闭网页也能计时，控制板重启后清零。第二行是控制板开机时长，第三行是最长连续输出的剩余时间。新设备默认第 4 页，已有自定义页序的设备会将新页追加到末尾。
+**这次连续输出了多久？** 在 OLED「时长」页看第一行。PWR_OK 稳定后才开始计时，停机或故障后保留上次时长，下次输出就绪从零开始。自检不计入，断网或关闭网页也能计时，控制板重启后清零。第二行是控制板开机时长，第三行显示倒计时、定时关机、时段结束、已满足条件的持续计时与连续输出上限中最早的一项。条件解除后重新计算。仅有待授时的关机计划时显示「待校时」，只安排开机不会产生关机倒计时。新设备默认第 4 页，已有自定义页序的设备会将新页追加到末尾。
 
 ![六种风格的时长页](docs/previews/session.png)
 
@@ -143,10 +149,10 @@
 
 ## 先看升级路径
 
-- 已运行 PowerDeck v2.0–v2.5.0 且使用相同双 OTA 分区的设备，在待机时进入「系统升级」，上传 `dell_powerdeck.bin`。升级前检查自检、自动启动与任务，断开敏感负载，确保控制板稳定供电。
+- 已运行 PowerDeck v2.0–v3.0.0 且使用相同双 OTA 分区的设备，在待机时进入「系统升级」，上传 `dell_powerdeck.bin`。升级前检查自检、自动启动与任务，断开敏感负载，确保控制板稳定供电。
 - **使用本工程 v0.6.5 双 OTA 分区的控制板**。先关闭输出，确认上电自动启动和已有定时任务不会意外接通负载。打开原网页「升级」，仅上传 `build/dell_powerdeck.bin`，等待重启。v2 的网页入口为「系统升级」。已经核对两个工程的分区表二进制完全一致。旧版网页没有新项目名检查，首次升级务必选对文件。
 - **首次烧录、旧单分区或分区表不同**。通过 USB 使用 `idf.py -p COMx flash` 写入工程分区表、引导程序、OTA 初始数据和应用。不要把 bootloader、分区表、压缩包或整片镜像上传到网页。
-- **版本与配置**。升级后确认控制台显示 `v3.0.0`。保留既有热点基础名称、路由器设置、亮度、任务、自动启动和校准。旧 D495 工程首次迁移会使用 D495E-S1 解码。带输出自检默认关闭。自动启动和定时任务仍会按配置执行。
+- **版本与配置**。升级后确认控制台显示 `v3.1.0`。从旧版升级后若仍看到旧界面，请刷新一次。使用 v3.1.0 控制台进行后续 OTA 时，验证新版本和槽位成功后会自动刷新。保留既有热点基础名称、路由器设置、亮度、任务、自动启动和校准。旧 D495 工程首次迁移会使用 D495E-S1 解码。带输出自检默认关闭。自动启动和定时任务仍会按配置执行。
 
 ## 连接和启动
 
@@ -167,7 +173,7 @@
 | 输入 / 输出 | 默认。左侧交流输入、右侧直流输出，逐行对照电压、电流和功率 |
 | 大字仪表 | 突出输出功率，底部保留输出电压和电流 |
 | 复古窗口 | 使用标题栏和窗口边框显示状态、功率、电压和电流 |
-| 像素风格 | 首页上方 Output、下方 Input。左列电压，右列大号点阵功率和电流 |
+| 英文像素 | 首页上方 Output、下方 Input。左列电压，右列大号点阵功率和电流 |
 | 九项数据 | 对照输入输出各三项，底栏左侧显示 T1、T2 平均温度，右侧显示风扇实测 RPM |
 | 双路功率 | 用较大的一路功率作为满格，对照输入输出，底栏显示输出电压和效率 |
 

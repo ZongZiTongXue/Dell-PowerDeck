@@ -170,7 +170,9 @@ with sync_playwright() as pw:
     wrong=bytearray(image[:70000]);wrong[80]=0
     page.set_input_files('#file',{'name':'wrong.bin','mimeType':'application/octet-stream','buffer':bytes(wrong)})
     page.locator('#install').click();page.wait_for_selector('#modal[open]');assert 'ESP32-C3' in page.locator('#message').text_content();page.locator('#confirm').click();assert not any(k=='ota' for k,v in calls)
-    page.set_input_files('#file','build/dell_powerdeck.bin');page.locator('#install').click();page.wait_for_selector('#modal[open]');assert version in page.locator('#modalTitle').text_content();page.locator('#confirm').click();page.wait_for_function('!updating && d.fw==="'+version+'"',timeout=12000)
+    page.evaluate('window.oldConsole = true')
+    page.set_input_files('#file','build/dell_powerdeck.bin');page.locator('#install').click();page.wait_for_selector('#modal[open]');assert version in page.locator('#modalTitle').text_content();page.locator('#confirm').click();page.wait_for_function('!window.oldConsole && typeof d!=="undefined" && !updating && d.fw==="'+version+'"',timeout=20000)
+    assert page.url.endswith('#firmware') and page.locator('#install').is_disabled()
     assert calls[-1]==('ota',len(image)) and not errors
     print('PASS HTTP mock: login, state labels, LEDs, 0 V, load, fan, alarms, mirror, settings, offline, OTA validation and reconnect',version,len(image))
     browser.close()

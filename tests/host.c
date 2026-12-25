@@ -236,6 +236,7 @@ int main(void)
     }
     screen_t s = {.state = PSU_STATE_ON,
                   .output_seconds = 93784,
+                  .shutdown = {STOP_COUNTDOWN, 503},
                   .order.ids = DEFAULT_PAGE_ORDER,
                   .ac_ok = true,
                   .pwr_ok = true,
@@ -261,7 +262,7 @@ int main(void)
     s.cfg.hold_ms = 2000;
     s.sys = (system_info_t){.chip = "ESP32-C3 r0.4",
                             .chip_temp = 47.5f,
-                            .version = "3.0.0",
+                            .version = "3.1.0",
                             .date = "Dec 23 2026",
                             .uptime = 112932,
                             .free_heap = 141024};
@@ -447,10 +448,28 @@ int main(void)
     screen_draw(&g, &s);
     frame(&g, "connected");
     s.wifi_notice = false;
+    s.pwr_ok = true;
+    s.pm.val[VOUT] = 12.25f;
+    s.pm.val[POUT] = 100.1f;
+    s.event.kind = EV_RECOVERED;
+    screen_draw(&g, &s);
+    frame(&g, "ac-ready");
+    s.event.kind = EV_RESTORED;
+    screen_draw(&g, &s);
+    frame(&g, "startup-ready");
     s.pwr_ok = false;
+    s.event.kind = EV_COUNTDOWN;
+    screen_draw(&g, &s);
+    frame(&g, "countdown-off");
     s.event = (event_t){.kind = EV_CONDITION, .metric = 3, .threshold = 250};
     screen_draw(&g, &s);
     frame(&g, "auto-off");
+    memcpy(previous, buf, 1024);
+    s.elapsed = 600;
+    screen_draw(&g, &s);
+    assert(memcmp(previous, buf, 256) && !memcmp(previous + 256, buf + 256, 768));
+    frame(&g, "auto-off-alt");
+    s.elapsed = 0;
     s.event = (event_t){.kind = EV_FAN, .metric = 5, .threshold = 45, .fan = 80};
     screen_draw(&g, &s);
     frame(&g, "auto-fan");

@@ -454,14 +454,6 @@
           <button id="clearTasks" class="danger">清空全部任务</button></div>
         </section>
         <section id="diagnostics" hidden>
-          <article class="panel" id="journal">
-            <div class="row spread"><h2>系统事件日志</h2><div class="row logTabs">
-              <button id="errTab" aria-pressed="true">故障与告警</button>
-              <button id="actTab" aria-pressed="false">自动化与恢复</button>
-            </div></div>
-            <p>每类保留最近 20 条 · 北京时间 · 未校时时仅记录事件</p>
-            <div id="journalRows" aria-live="polite"></div>
-          </article>
           <article class="panel" id="demoAlarms" hidden>
             <h2>离线告警演示</h2>
             <div class="row wrap">
@@ -514,6 +506,18 @@
               </thead>
               <tbody id="raw"></tbody>
             </table>
+          </article>
+          <article class="panel" id="journal">
+            <div class="row spread"><h2>系统事件日志</h2><div class="row logTabs">
+              <button id="errTab" aria-pressed="true">故障与告警</button>
+              <button id="actTab" aria-pressed="false">自动化与恢复</button>
+            </div></div>
+            <p>每类保留最近 20 条 · 北京时间 · 未校时时仅记录事件</p>
+            <div class="row journalTools">
+              <button id="exportLog"><i data-icon="download"></i>导出当前 CSV</button>
+              <button id="exportAll"><i data-icon="download"></i>导出全部 CSV</button>
+            </div>
+            <div id="journalRows" aria-live="polite"></div>
           </article>
         </section>
         <section id="settings" hidden>
