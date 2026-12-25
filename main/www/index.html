@@ -378,7 +378,6 @@
               <article class="panel">
                 <h2>显示设置</h2>
                 <div class="fields" id="visuals"></div>
-                <p>屏保只在待机时启动。按一次唤醒，重新按键再操作。告警或启动输出时自动亮屏。</p>
               </article>
               <article class="panel">
                 <h2>BOOT 按键</h2>
@@ -389,6 +388,27 @@
                 </p>
               </article>
             </div>
+            <article class="panel">
+              <h2>待机与屏保</h2>
+              <div class="idleLayout">
+                <div>
+                  <div class="fields" id="idleFields"></div>
+                  <p>待机和输出共用无操作时长。熄屏不影响输出，单击 BOOT 唤醒，告警自动亮屏。</p>
+                  <p>半屏漫游可进入顶部黄色区域。轮换模式每 12 秒切换月薪喵和颜文字。</p>
+                </div>
+                <div class="idlePreview">
+                  <div class="row spread">
+                    <b>屏保预览</b>
+                    <div class="idleTabs" role="group" aria-label="预览状态">
+                      <button type="button" data-idle="saver_mode" aria-pressed="true">待机</button>
+                      <button type="button" data-idle="saver_on" aria-pressed="false">输出</button>
+                    </div>
+                  </div>
+                  <canvas id="idleCanvas" width="128" height="64" aria-label="双色 OLED 屏保预览"></canvas>
+                  <small id="idleCaption"></small>
+                </div>
+              </div>
+            </article>
           </form>
           <article class="panel">
             <div class="row spread">
@@ -552,15 +572,18 @@
               </div>
               <p id="netInfo"></p>
               <label id="networkList" hidden>附近的网络<select id="ssidList"></select></label>
+              <div class="row spread routerTitle"><b>已保存的 Wi-Fi</b><small id="routerCount"></small></div>
+              <div id="routers"></div>
+              <p>开机和断线时优先连接信号最强的已保存网络，失败则尝试下一个。连接稳定时不主动切换。</p>
               <form id="network">
                 <div class="fields" id="wifi"></div>
                 <p id="modeHint" class="modeHint"></p>
                 <p id="namePreview"></p>
                 <p>
-                  密码留空保留原值。待机节能保存后生效，网络和功率重启后生效。发射上限越低，覆盖范围可能越小。
+                  扫描或手动输入名称后保存即可添加。已有 Wi-Fi 留空密码不变，新网络留空表示开放。网络和发射上限在重启面板后生效。
                 </p>
                 <div class="row end networkActions">
-                  <button type="button" id="forgetSta">清空路由器密码</button>
+                  <button type="button" id="forgetSta" hidden>清空所选密码</button>
                   <button type="button" id="openAp" class="danger">设为开放热点</button>
                   <button class="primary">保存网络与待机</button>
                 </div>

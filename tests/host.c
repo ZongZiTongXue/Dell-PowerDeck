@@ -262,8 +262,8 @@ int main(void)
     s.cfg.hold_ms = 2000;
     s.sys = (system_info_t){.chip = "ESP32-C3 r0.4",
                             .chip_temp = 47.5f,
-                            .version = "3.1.0",
-                            .date = "Dec 23 2026",
+                            .version = "3.4.0",
+                            .date = "Dec 25 2026",
                             .uptime = 112932,
                             .free_heap = 141024};
     s.pm.raw[VOUT] = 6276;
@@ -492,14 +492,34 @@ int main(void)
     s.page = PAGE_HOME;
     s.cfg.style = STYLE_SPLIT;
     s.maintenance = MAINT_NONE;
-    s.saver = 1;
+    screen_t idle = {.cfg = {.saver_mode = SAVER_MIX | (SAVER_BLANK << 4), .saver_s = 10},
+                     .state = PSU_STATE_OFF, .idle_ms = 9999};
+    assert(!screen_idle_mode(&idle, false));
+    idle.idle_ms++;
+    assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
+    idle.idle_ms += 12000;
+    assert(screen_idle_mode(&idle, false) == SAVER_FACE);
+    idle.state = PSU_STATE_ON;
+    assert(screen_idle_mode(&idle, false) == SAVER_BLANK && !screen_idle_mode(&idle, true));
+    idle.alarm = 1;
+    assert(!screen_idle_mode(&idle, false));
+    idle.alarm = 0;
+    idle.state = PSU_STATE_STARTING;
+    assert(!screen_idle_mode(&idle, false));
+    idle.state = PSU_STATE_FAULT;
+    assert(!screen_idle_mode(&idle, false));
+    idle.state = PSU_STATE_ON;
+    idle.cfg.saver_mode = SAVER_ROAM;
+    assert(!screen_idle_mode(&idle, false));
+    s.saver = SAVER_FACE;
+    bool face_yellow = false, cat_yellow = false;
     for (int i = 0; i < 1440; i++) {
         s.idle_ms = i * 500u;
         screen_draw(&g, &s);
-        assert(!memcmp(buf, (uint8_t[256]){0}, 256));
+        face_yellow |= memcmp(buf, (uint8_t[256]){0}, 256) != 0;
         assert(memcmp(buf, (uint8_t[1024]){0}, 1024));
-        for (int row = 0; row < 8; row++) assert(!buf[row * 128] && !buf[row * 128 + 127]);
     }
+    assert(face_yellow);
     for (int i = 0; i < 6; i++) {
         s.idle_ms = i * (9600u + 800u);
         char name[16];
@@ -514,7 +534,25 @@ int main(void)
         screen_draw(&g, &s);
         frame(&g, name);
     }
-    s.saver = 2;
+    for (int mode = 3; mode <= 5; ++mode) {
+        s.saver = mode;
+        for (int i = 0; i < (mode == 4 ? CAT_FRAMES : 800); ++i) {
+            s.animation_frame = i % CAT_FRAMES;
+            s.idle_ms = i * 60u;
+            screen_draw(&g, &s);
+            assert(memcmp(buf, (uint8_t[1024]){0}, 1024));
+            if (mode == SAVER_ROAM) cat_yellow |= memcmp(buf, (uint8_t[256]){0}, 256) != 0;
+            if (mode == SAVER_DRIFT) {
+                for (int row = 0; row < 8; row++) assert(!buf[row * 128] && !buf[row * 128 + 127]);
+                for (int x = 0; x < 128; x++) assert(!(buf[x]&1) && !(buf[x+896]&128));
+            }
+            char name[32];
+            snprintf(name, sizeof name, "salary-cat-%d-%d", mode, i);
+            frame(&g, name);
+        }
+    }
+    assert(cat_yellow);
+    s.saver = SAVER_BLANK;
     screen_draw(&g, &s);
     for (int i = 0; i < 1024; i++)
         assert(!buf[i]);

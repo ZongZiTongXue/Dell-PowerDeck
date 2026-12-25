@@ -49,12 +49,17 @@ static inline uint32_t duration_seconds(const cond_task_t *t)
                                    t->duration_unit == HOLD_SECONDS ? 1u : 60u);
 }
 
+#define SAVED_WIFI_MAX 5
+typedef struct {
+    char ssid[33];
+    char pass[65];
+} saved_wifi_t;
+
 typedef struct {
     uint32_t magic;
     uint16_t version;
     bool wifi_enabled; /* station mode enable */
-    char sta_ssid[33];
-    char sta_pass[65];
+    saved_wifi_t router; /* same layout as the v3 SSID and password */
     bool ap_enabled;
     char ap_ssid[33];
     char ap_pass[65];
@@ -66,10 +71,14 @@ typedef struct {
     bool keep_ap; /* v3 reuses padding before the aligned task array */
     cond_task_t cond_tasks[MAX_COND_TASKS];
     uint32_t next_task_id;
+    saved_wifi_t additional[SAVED_WIFI_MAX - 1]; /* v4 extends the original blob */
 } app_settings_t;
 
 #define SETTINGS_MAGIC 0x44343935u /* 'D495' */
-#define SETTINGS_VERSION 3         /* v3: hide the fallback AP after STA obtains an IP */
+#define SETTINGS_VERSION 4
+
+const saved_wifi_t *router_at(const app_settings_t *cfg, unsigned i);
+bool router_update(app_settings_t *cfg, const char *ssid, const char *pass, bool forget);
 
 /* Offset calibration, stored separately in NVS (key "cal") so the size of
  * app_settings_t does not change.  Value = measured_pmbus_value - offset. */
@@ -131,6 +140,10 @@ enum {
     KEY_COUNT
 };
 enum { PROFILE_AUTO, PROFILE_D495, PROFILE_LINEAR, PROFILE_RAW, PROFILE_COUNT };
+// Two independent idle policies in the original NVS byte. Old values keep output awake.
+enum { SAVER_AWAKE, SAVER_FACE, SAVER_BLANK, SAVER_DRIFT, SAVER_ORIGINAL, SAVER_ROAM, SAVER_MIX, SAVER_COUNT };
+static inline uint8_t saver_standby(uint8_t modes) { return modes & 15; }
+static inline uint8_t saver_running(uint8_t modes) { return modes >> 4; }
 typedef struct {
     uint8_t version, style, start_page, click, double_click, scroll_speed;
     uint16_t hold_ms, cycle_s, dim_s, rated_w;
@@ -138,7 +151,7 @@ typedef struct {
     uint8_t triple_click, suffix_len; // Reuses both padding bytes from v1.
     float temp3_offset, linear_offset;
     uint16_t saver_s, max_minutes;
-    uint8_t saver_mode;
+    uint8_t saver_mode; // low nibble: standby, high nibble: output running
     uint8_t radio_tag, tx_dbm, standby_eco; // previously tail padding in the 36-byte v2 blob
     uint8_t boot_mode, fast_boot, ac_recover, ac_delay;
 } deck_settings_t;

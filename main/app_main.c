@@ -157,7 +157,7 @@ static bool run_startup(deck_settings_t cfg, bool *temporary_ap)
 {
     startup_t boot = {.start = now_ms(), .fast = cfg.fast_boot && !cfg.self_test};
     const app_settings_t *net = settings_get();
-    bool can_hide_ap = !net->ap_enabled || (net->wifi_enabled && *net->sta_ssid && !net->keep_ap);
+    bool can_hide_ap = !net->ap_enabled || (net->wifi_enabled && *net->router.ssid && !net->keep_ap);
     screen_t s = {.cfg = cfg, .ap_disabled = can_hide_ap};
     uint32_t frame = 0;
     while (true) {
@@ -461,7 +461,8 @@ static void run_controller(deck_settings_t cfg)
             since = activity = now;
         }
         bool pressed = gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL;
-        if (s.saver && pressed) {
+        bool wake = s.saver && pressed;
+        if (wake) {
             activity = since = now;
             s.saver = 0;
             s_button = (button_t){.blocked = true, .raw = true, .changed = now};
@@ -526,9 +527,9 @@ static void run_controller(deck_settings_t cfg)
             }
         }
         // Slow down rendering only after inactivity. Button feedback and alerts stay responsive.
-        uint32_t frame_ms = standby && now - activity > 5000 && !s_button.down && !ev && jump < 0
+        uint32_t frame_ms = cat_saver(s.saver) ? 100 : standby && now - activity > 5000 && !s_button.down && !ev && jump < 0
                                 ? (s.saver ? 500 : 200) : 100;
-        if (alarm_changed || maintenance_changed || now - last_frame >= frame_ms) {
+        if (alarm_changed || maintenance_changed || wake || now - last_frame >= frame_ms) {
             last_frame = now;
             system_info_tick(now);
             s.sys = system_info_get();
@@ -564,19 +565,14 @@ static void run_controller(deck_settings_t cfg)
                 prev_brightness = level;
             }
             s.idle_ms = now - activity;
-            s.saver = !s.event.kind && !s.wifi_notice && s.state == PSU_STATE_OFF && !s.maintenance && !s.alarm && !s_button.down &&
-                              !s_button.clicks && cfg.saver_s && s.idle_ms >= cfg.saver_s * 1000u
-                          ? cfg.saver_mode
-                          : 0;
+            s.saver = screen_idle_mode(&s, s_button.down || s_button.clicks || pressed);
             if (s.saver) {
                 s.idle_ms -= cfg.saver_s * 1000u;
-                // The face and running Zs remain visible at low brightness. Only the explicit
-                // “关闭显示” mode powers down the OLED panel.
-                level = s.saver == 1 ? 8 : 0;
+                level = cat_saver(s.saver) ? 18 : s.saver == SAVER_FACE ? 8 : 0;
             }
             if (s.popup && s.alarm == (0x10000u | PSU_FAULT_AC_LOST) && !s.ac_ok) level = 8;
             else if (s.popup && level < 35) level = 35;
-            if (!s.popup && !s.maintenance && cfg.dim_s && now - activity >= cfg.dim_s * 1000u && level > 8)
+            if (!s.saver && !s.popup && !s.maintenance && cfg.dim_s && now - activity >= cfg.dim_s * 1000u && level > 8)
                 level = 8;
             ui_submit(&s, level);
         }

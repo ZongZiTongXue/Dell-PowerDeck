@@ -124,10 +124,12 @@ extern const char css_start[] asm("_binary_style_css_start");
 extern const char js_start[] asm("_binary_app_js_start");
 extern const char samples_start[] asm("_binary_samples_js_start");
 
+extern const char saver_start[] asm("_binary_saver_js_start");
 static esp_err_t api_asset(httpd_req_t *req)
 {
     bool css = !strcmp(req->uri, "/style.css");
-    const char *data = css ? css_start : !strcmp(req->uri, "/app.js") ? js_start : samples_start;
+    const char *data = css ? css_start : !strcmp(req->uri, "/app.js") ? js_start :
+                       !strcmp(req->uri, "/saver.js") ? saver_start : samples_start;
     httpd_resp_set_type(req, css ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, data);
@@ -368,6 +370,7 @@ static esp_err_t api_status(httpd_req_t *req)
         add_sample(r, "cpu_max_mhz", pm.max_freq_mhz);
     }
     cJSON_AddBoolToObject(r, "sta_connected", ws.sta_connected);
+    cJSON_AddStringToObject(r, "connected_ssid", ws.sta_connected ? ws.sta_ssid : "");
     cJSON_AddBoolToObject(r, "clock_ready", wifi_mgr_clock_ready());
     cJSON_AddStringToObject(r, "ap_name", wifi_mgr_ssid());
     cJSON_AddStringToObject(r, "device_id", wifi_mgr_id());
@@ -512,8 +515,18 @@ static esp_err_t api_settings_get(httpd_req_t *req)
     cJSON_AddNumberToObject(r, "tx_dbm", deck.tx_dbm);
     cJSON_AddBoolToObject(r, "standby_eco", deck.standby_eco);
     cJSON_AddBoolToObject(r, "wifi_enabled", c->wifi_enabled);
-    cJSON_AddStringToObject(r, "sta_ssid", c->sta_ssid);
-    cJSON_AddStringToObject(r, "sta_pass_set", c->sta_pass[0] ? "yes" : "");
+    cJSON_AddStringToObject(r, "sta_ssid", c->router.ssid);
+    cJSON_AddStringToObject(r, "sta_pass_set", c->router.pass[0] ? "yes" : "");
+    cJSON_AddNumberToObject(r, "router_limit", SAVED_WIFI_MAX);
+    cJSON *routers = cJSON_AddArrayToObject(r, "routers");
+    for (unsigned i = 0; i < SAVED_WIFI_MAX; ++i) {
+        const saved_wifi_t *ap = router_at(c, i);
+        if (!*ap->ssid) break;
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "name", ap->ssid);
+        cJSON_AddBoolToObject(item, "locked", *ap->pass != 0);
+        cJSON_AddItemToArray(routers, item);
+    }
     cJSON_AddBoolToObject(r, "ap_enabled", c->ap_enabled);
     cJSON_AddBoolToObject(r, "keep_ap", c->keep_ap);
     cJSON_AddStringToObject(r, "ap_ssid", c->ap_ssid);
@@ -558,10 +571,23 @@ static esp_err_t api_settings_post(httpd_req_t *req)
     if ((v = cJSON_GetObjectItem(j, "wifi_enabled")) && cJSON_IsBool(v)) c->wifi_enabled = cJSON_IsTrue(v);
     if ((v = cJSON_GetObjectItem(j, "keep_ap")) && cJSON_IsBool(v)) c->keep_ap = cJSON_IsTrue(v);
     if ((v = cJSON_GetObjectItem(j, "ap_enabled")) && cJSON_IsBool(v)) c->ap_enabled = cJSON_IsTrue(v);
-    if ((v = cJSON_GetObjectItem(j, "sta_ssid")) && cJSON_IsString(v))
-        strlcpy(c->sta_ssid, v->valuestring, sizeof(c->sta_ssid));
-    if ((v = cJSON_GetObjectItem(j, "sta_pass")) && cJSON_IsString(v))
-        strlcpy(c->sta_pass, v->valuestring, sizeof(c->sta_pass));
+    const char *forget = jstr(j, "forget_ssid", NULL);
+    const char *name = jstr(j, "sta_ssid", NULL);
+    const char *pass = jstr(j, "sta_pass", NULL);
+    if ((forget && (name || pass || !router_update(c, forget, NULL, true))) ||
+        (!forget && (name || pass) && !router_update(c, name ? name : c->router.ssid, pass, false))) {
+        settings_unlock();
+        cJSON_Delete(j);
+        return send_err(req, "请检查 Wi-Fi 名称、密码或已保存数量");
+    }
+    if (forget && !*c->router.ssid && c->wifi_enabled) {
+        if (!c->ap_enabled) {
+            settings_unlock();
+            cJSON_Delete(j);
+            return send_err(req, "请先启用设备热点，再移除最后一个网络");
+        }
+        c->keep_ap = false;
+    }
     if ((v = cJSON_GetObjectItem(j, "ap_ssid")) && cJSON_IsString(v))
         strlcpy(c->ap_ssid, v->valuestring, sizeof(c->ap_ssid));
     if ((v = cJSON_GetObjectItem(j, "ap_pass")) && cJSON_IsString(v))
@@ -579,7 +605,7 @@ static esp_err_t api_settings_post(httpd_req_t *req)
     bool entering_offline = !c->ap_enabled && !c->wifi_enabled &&
                             (settings_get()->ap_enabled || settings_get()->wifi_enabled);
     if ((entering_offline && !cJSON_IsTrue(cJSON_GetObjectItem(j, "confirm_offline"))) ||
-        (!c->ap_enabled && c->wifi_enabled && !*c->sta_ssid) || !*c->ap_ssid ||
+        (!c->ap_enabled && c->wifi_enabled && !*c->router.ssid) || !*c->ap_ssid ||
         (*c->ap_pass && (strlen(c->ap_pass) < 8 || strlen(c->ap_pass) > 63)) ||
         strlen(c->ap_ssid) + (suffix ? suffix + 1 : 0) > 32 || strlen(jstr(j, "ap_ssid", "")) > 32 ||
         strlen(jstr(j, "sta_ssid", "")) > 32 || strlen(jstr(j, "sta_pass", "")) > 63) {
@@ -619,7 +645,8 @@ static esp_err_t api_deck_get(httpd_req_t *req)
     FIELD(dim_s);
     FIELD(max_minutes);
     FIELD(saver_s);
-    FIELD(saver_mode);
+    add_sample(r, "saver_mode", saver_standby(d.saver_mode));
+    add_sample(r, "saver_on", saver_running(d.saver_mode));
     FIELD(scroll_speed);
     FIELD(rated_w);
     FIELD(profile);
@@ -696,7 +723,14 @@ static esp_err_t api_deck_post(httpd_req_t *req)
         SET_FIELD(dim_s);
         SET_FIELD(max_minutes);
         SET_FIELD(saver_s);
-        SET_FIELD(saver_mode);
+        if (!strcmp(v->string, "saver_mode") || !strcmp(v->string, "saver_on")) {
+            if (n >= SAVER_COUNT) ok = false;
+            else if (!strcmp(v->string, "saver_on"))
+                d.saver_mode = saver_standby(d.saver_mode) | ((uint8_t)n << 4);
+            else
+                d.saver_mode = (d.saver_mode & 0xf0) | (uint8_t)n;
+            continue;
+        }
         SET_FIELD(scroll_speed);
         SET_FIELD(rated_w);
         SET_FIELD(profile);
@@ -1217,6 +1251,9 @@ static esp_err_t api_view(httpd_req_t *req)
 }
 static esp_err_t api_networks(httpd_req_t *req)
 {
+    char body[32];
+    if (req->method == HTTP_POST && req->content_len && read_body(req, body, sizeof body) < 0)
+        return send_err(req, "无效的扫描请求");
     wifi_choice_t choices[WIFI_CHOICES];
     int n = wifi_mgr_scan(req->method == HTTP_POST, choices);
     if (n == -1) return send_err(req, "无线模块正忙，请稍后重试");
@@ -1329,6 +1366,7 @@ esp_err_t web_start(void)
     reg("/style.css", HTTP_GET, api_asset);
     reg("/app.js", HTTP_GET, api_asset);
     reg("/samples.js", HTTP_GET, api_asset);
+    reg("/saver.js", HTTP_GET, api_asset);
     reg("/api/screen", HTTP_GET, api_screen);
     reg("/api/trend", HTTP_GET, api_trend);
     reg("/api/deck", HTTP_GET, api_deck_get);

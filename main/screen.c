@@ -1,4 +1,5 @@
 #include "screen.h"
+#include "salary_cat.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -659,8 +660,19 @@ static uint32_t point(unsigned segment)
     n = (n ^ (n >> 15)) * 0x846ca68bu;
     return n ^ (n >> 16);
 }
-// The mascot and three Zs stay below the yellow band. Each stroke is integral
-// so the tiny cheeks, ears and sleeping eyes remain sharp at low contrast.
+uint8_t screen_idle_mode(const screen_t *s, bool input)
+{
+    uint32_t delay = s->cfg.saver_s * 1000u;
+    if (input || s->alarm || s->popup || s->event.kind || s->wifi_notice || s->boot || s->maintenance ||
+        !delay || s->idle_ms < delay) return SAVER_AWAKE;
+    uint8_t mode;
+    if (s->state == PSU_STATE_OFF) mode = saver_standby(s->cfg.saver_mode);
+    else if (s->state == PSU_STATE_ON) mode = saver_running(s->cfg.saver_mode);
+    else return SAVER_AWAKE;
+    if (mode == SAVER_MIX) return ((s->idle_ms - delay) / 12000u) % 2 ? SAVER_FACE : SAVER_ROAM;
+    return mode;
+}
+
 static void sleepy_face(u8g2_t *g, int x, int y, unsigned face)
 {
     // 5 x 7 eyes and mouth, doubled on the panel.
@@ -701,13 +713,65 @@ static void sleepy_face(u8g2_t *g, int x, int y, unsigned face)
     }
 }
 
+static int cat_bit(const uint8_t *frame, unsigned x, unsigned y)
+{
+    return (frame[(y >> 3) * 128 + x] >> (y & 7)) & 1;
+}
+
+static int drift(uint32_t step, int span)
+{
+    int phase = step % (2 * span);
+    return phase <= span ? phase : 2 * span - phase;
+}
+
+static void salary_cat_draw(u8g2_t *g, const screen_t *s)
+{
+    const uint8_t *frame = salary_cat[s->animation_frame % CAT_FRAMES];
+    uint8_t *dst = u8g2_GetBufferPtr(g);
+    if (s->saver == SAVER_ORIGINAL) {
+        memcpy(dst, frame, 1024);
+        return;
+    }
+    if (s->saver == SAVER_ROAM) {
+        // The 64x32 canvas can cross the yellow band and reach all four edges.
+        int left = drift(s->idle_ms / 120 + 32, 64);
+        int top = drift(s->idle_ms / 150 + 16, 32);
+        for (int y = 0; y < 32; ++y) {
+            uint8_t *row = dst + ((top + y) >> 3) * 128 + left;
+            uint8_t mask = 1u << ((top + y) & 7);
+            for (int x = 0; x < 64; ++x) {
+                int sx = 2 * x, sy = 2 * y;
+                int count = cat_bit(frame, sx, sy) + cat_bit(frame, sx + 1, sy) +
+                            cat_bit(frame, sx, sy + 1) + cat_bit(frame, sx + 1, sy + 1);
+                if (count >= 2) row[x] |= mask;
+            }
+        }
+        return;
+    }
+    // Each output pixel covers an 8/7 by 8/7 square of the original bitmap.
+    // Weight the four overlapping pixels to retain thin strokes at 1 bit per pixel.
+    int left = 2 + drift(s->idle_ms / 500 + 6, 12);
+    int top = 1 + drift(s->idle_ms / 800 + 3, 6);
+    for (int y = 0; y < 56; ++y) {
+        int sy = y * 8 / 7, b = 1 + y % 7;
+        uint8_t *row = dst + ((y + top) >> 3) * 128 + left;
+        for (int x = 0; x < 112; ++x) {
+            int sx = x * 8 / 7, a = 1 + x % 7;
+            int hi = cat_bit(frame, sx, sy) * (8-a) + cat_bit(frame, sx+1, sy) * a;
+            int lo = cat_bit(frame, sx, sy+1) * (8-a) + cat_bit(frame, sx+1, sy+1) * a;
+            if (hi * (8-b) + lo * b >= 26) row[x] |= 1u << ((y + top) & 7);
+        }
+    }
+}
+
 static void screensaver(u8g2_t *g, uint32_t ms)
 {
     unsigned step = ms / 12000;
     int t = ms % 12000;
     uint32_t a = point(step), b = point(step + 1);
-    int x = 2 + ((a % 39) * (12000 - t) + (b % 39) * t) / 12000;
-    int y = 17 + (((a >> 12) % 11) * (12000 - t) + ((b >> 12) % 11) * t) / 12000;
+    // The face with all three Zs occupies at most 82 x 36 pixels.
+    int x = ((a % 47) * (12000 - t) + (b % 47) * t) / 12000;
+    int y = (((a >> 12) % 29) * (12000 - t) + ((b >> 12) % 29) * t) / 12000;
     static const uint8_t lights[] = {1, 3, 7, 6, 4, 0};
     unsigned mask = lights[(ms / 800) % 6];
     sleepy_face(g, x, y + 14 + (mask == 7 || mask == 6), (ms / 9600) % 6);
@@ -813,7 +877,8 @@ void screen_draw(u8g2_t *g, const screen_t *s)
     } else if (s->event.kind || s->wifi_notice)
         notice(g, s);
     else if (s->saver) {
-        if (s->saver == 1) screensaver(g, s->idle_ms);
+        if (s->saver == SAVER_FACE) screensaver(g, s->idle_ms);
+        else if (cat_saver(s->saver)) salary_cat_draw(g, s);
         return;
     } else if (s->page != PAGE_HOME)
         details(g, s);

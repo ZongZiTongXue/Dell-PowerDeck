@@ -57,3 +57,22 @@ for i in ('matrix-rpm','matrix-na'):
 sheet(['window-'+pages[p] for p in order]+['hold'],'power-exe',3,3)
 samples=[[base64.b64encode(Path('build/'+s+'-'+p+'.oled').read_bytes()).decode() for p in pages] for s in styles]
 Path('main/www/samples.js').write_text('const samples='+json.dumps(samples)+';\n')
+
+# Lazy browser preview. Pack runs of zeroes in the actual 128x64 SSD1306 buffers.
+def packed(name):
+    frame=Path('build/'+name+'.oled').read_bytes()
+    assert len(frame)==1024
+    out=bytearray()
+    i=0
+    while i<len(frame):
+        if frame[i]:
+            out.append(frame[i]); i+=1
+        else:
+            start=i
+            while i<len(frame) and not frame[i] and i-start<255: i+=1
+            out.extend((0,i-start))
+    return base64.b64encode(out).decode()
+preview={'cat':[packed('salary-cat-4-'+str(i)) for i in range(30)],
+         'faces':[packed('sleep-step'+str(i)) for i in range(72)]}
+notice=Path('main/salary_cat.LICENSE').read_text(encoding='utf-8')
+Path('main/www/saver.js').write_text('/*! Salary cat frames\n'+notice+'*/\nwindow.saverFrames='+json.dumps(preview)+';\n',encoding='utf-8')

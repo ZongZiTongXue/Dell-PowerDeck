@@ -6,6 +6,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include "settings.h"
+#include "wifi_candidates.h"
 #define ESP_OK 0
 #define ESP_ERR_NVS_NOT_FOUND (-1)
 #define ESP_LOGE(...)
@@ -27,7 +28,7 @@
 typedef int esp_err_t, nvs_handle_t, SemaphoreHandle_t;
 static struct {
     size_t size;
-    uint8_t buf[512];
+    uint8_t buf[1024];
 } mem[8];
 static bool fail_write;
 static int key_index(const char *name)
@@ -60,7 +61,7 @@ static int nvs_set_blob(int h, const char *name, const void *d, size_t sz)
 {
     int k = key_index(name);
     if (fail_write) return -1;
-    assert(sz <= 512);
+    assert(sz <= sizeof mem[k].buf);
     mem[k].size = sz;
     memcpy(mem[k].buf, d, sz);
     return 0;
@@ -183,12 +184,44 @@ int main(void)
     assert(old.cond_tasks[0].enabled && duration_seconds(&old.cond_tasks[0]) == 180);
     old.cond_tasks[0].threshold = 124.75f;
     calibration_t cal = {.vout = .391f, .iin = .11f};
-    nvs_set_blob(1, "cfg", &old, sizeof old);
+    nvs_set_blob(1, "cfg", &old, offsetof(app_settings_t, additional));
     nvs_set_blob(1, "cal", &cal, sizeof cal);
     settings_init();
     assert(deck_get().profile == PROFILE_D495 && !deck_get().self_test);
     old.version = SETTINGS_VERSION;
     assert(!memcmp(&old, settings_get(), sizeof old) && !memcmp(&cal, settings_get_cal(), sizeof cal));
+    app_settings_t v3 = old;
+    v3.version = 3;
+    v3.keep_ap = true;
+    v3.router = (saved_wifi_t){"Studio", "test-pass"};
+    nvs_set_blob(1, "cfg", &v3, offsetof(app_settings_t, additional));
+    settings_init();
+    app_settings_t *cfg = settings_get();
+    assert(cfg->keep_ap && !strcmp(cfg->router.pass, "test-pass"));
+    assert(router_update(cfg, "Guest", NULL, false) && !*router_at(cfg, 1)->pass);
+    assert(router_update(cfg, "Studio", NULL, false) && !strcmp(cfg->router.pass, "test-pass"));
+    assert(router_update(cfg, "Guest", "changed!", false));
+    assert(router_update(cfg, "A", NULL, false) && router_update(cfg, "B", NULL, false));
+    assert(router_update(cfg, "C", NULL, false) && !router_update(cfg, "D", NULL, false));
+    assert(router_update(cfg, "Studio", NULL, true) && settings_save());
+    settings_init();
+    assert(!strcmp(cfg->router.pass, "changed!") && !strcmp(cfg->router.ssid, "Guest"));
+    assert(!*router_at(cfg, 4)->ssid && !*router_at(cfg, 4)->pass);
+    puts("PASS v3 Wi-Fi migration, update, capacity, forget and reload");
+    const saved_wifi_t nets[SAVED_WIFI_MAX] = {{"Slow", ""}, {"Home", "same-pass"}, {"Hidden", ""}, {"Office", "test-pass"}};
+    wifi_candidates_t candidates = {0};
+    candidate_seen(&candidates, nets, "Other", -3, false);
+    candidate_seen(&candidates, nets, "Home", -61, true);
+    candidate_seen(&candidates, nets, "Slow", -83, false);
+    candidate_seen(&candidates, nets, "Office", -35, true);
+    candidate_seen(&candidates, nets, "Home", -23, false); // Do not rank open namesakes.
+    candidate_seen(&candidates, nets, "Office", -80, true);
+    assert(candidate_next(&candidates, nets) == 3);
+    assert(candidate_next(&candidates, nets) == 1);
+    assert(candidate_next(&candidates, nets) == 0);
+    assert(candidate_next(&candidates, nets) == 2);
+    assert(candidate_next(&candidates, nets) == -1);
+    puts("PASS strongest saved Wi-Fi, duplicates, auth mismatch, retry order and hidden fallback");
     deck_settings_t d = deck_get();
     assert(d.version == 2 && d.double_click == KEY_PREV && d.triple_click == KEY_STYLE && d.suffix_len == 4);
     assert(d.boot_mode == POWER_START);
@@ -228,6 +261,16 @@ int main(void)
     assert(deck_save(&d));
     settings_init();
     assert(deck_get().style == STYLE_WINDOW && deck_get().address == 0x5F);
+    deck_settings_t idle_settings = d;
+    idle_settings.saver_mode = SAVER_ROAM | (SAVER_BLANK << 4);
+    assert(deck_save(&idle_settings));
+    settings_init();
+    assert(deck_get().saver_mode == idle_settings.saver_mode);
+    idle_settings.saver_mode = 0x07;
+    assert(!deck_save(&idle_settings));
+    idle_settings.saver_mode = 0x70;
+    assert(!deck_save(&idle_settings));
+    assert(deck_save(&d));
     d.hold_ms = 100;
     assert(!deck_save(&d));
     d.hold_ms = 2000;

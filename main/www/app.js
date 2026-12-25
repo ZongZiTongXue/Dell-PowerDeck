@@ -127,6 +127,7 @@ previewPage.innerHTML = oledPages
 function previewStyles(step = 0) {
   previewPage.selectedIndex = (previewPage.selectedIndex + step + oledPages.length) % oledPages.length;
   previewPage.syncChoice?.();
+  if ($('display').hidden === false && $('idleFields').children.length) paintIdle();
   all('#styles canvas').forEach((el, i) => drawOLED(el, sample(i, +previewPage.value)));
 }
 $('prevPreview').onclick = () => previewStyles(-1);
@@ -161,22 +162,92 @@ fields('visuals', [
       [600, '10 分钟'],
     ],
   ],
-  ['saver_mode', '待机屏保', ['关闭', '低亮度睡脸 · 流水 zzZ', '关闭显示']],
-  [
-    'saver_s',
-    '待机多久后休眠',
-    [
-      [30, '30 秒'],
-      [60, '1 分钟'],
-      [120, '2 分钟'],
-      [300, '5 分钟'],
-      [600, '10 分钟'],
-      [1800, '30 分钟'],
-      [3600, '1 小时'],
-    ],
-  ],
   ['scroll_speed', '滚动速度（像素 / 秒）', 'number', 'min="8" max="60"'],
 ]);
+const saverModes = [
+  '常亮显示', '颜文字 · 流水 zzZ', '关闭屏幕', '月薪喵 · 缩小微移',
+  '月薪喵 · 原尺寸', '月薪喵 · 半屏漫游', '月薪喵与颜文字 · 轮换',
+];
+fields('idleFields', [
+  ['saver_mode', '电源待机时', saverModes],
+  ['saver_on', '输出运行时', saverModes],
+  ['saver_s', '无操作时长', [
+    [0, '不触发'], [10, '10 秒'], [30, '30 秒'], [60, '1 分钟'], [120, '2 分钟'],
+    [300, '5 分钟'], [600, '10 分钟'], [1800, '30 分钟'], [3600, '1 小时'],
+  ]],
+]);
+// Reuse the SSD1306 buffers produced by tests/render.py. Fetch only when visible.
+let idleField = 'saver_mode', idleStart = 0, idleTimer, idleVisible = false, idleLoading = false;
+function idleFrame(list, index) {
+  const data = list[index];
+  if (typeof data !== 'string') return data;
+  const src = atob(data), dst = new Uint8Array(1024);
+  let j = 0;
+  for (let i = 0; i < src.length; ++i) {
+    const v = src.charCodeAt(i);
+    if (v) dst[j++] = v;
+    else j += src.charCodeAt(++i);
+  }
+  return list[index] = dst;
+}
+function catPreview(frame, mode, ms) {
+  if (mode === 4) return frame;
+  const bounce = (v, span) => span - Math.abs(Math.floor(v) % (2 * span) - span);
+  const half = mode === 5, out = new Uint8Array(1024);
+  const left = half ? bounce(ms / 120 + 32, 64) : 2 + bounce(ms / 500 + 6, 12);
+  const top = half ? bounce(ms / 150 + 16, 32) : 1 + bounce(ms / 800 + 3, 6);
+  const bit = (x, y) => frame[(y >> 3) * 128 + x] >> (y & 7) & 1;
+  // Same area weights as salary_cat_draw(), including the 2-of-4 half-size threshold.
+  for (let y = 0; y < (half ? 32 : 56); ++y) {
+    const sy = half ? y * 2 : Math.floor(y * 8 / 7), b = half ? 4 : 1 + y % 7;
+    for (let x = 0; x < (half ? 64 : 112); ++x) {
+      const sx = half ? x * 2 : Math.floor(x * 8 / 7), a = half ? 4 : 1 + x % 7;
+      const hi = bit(sx, sy) * (8 - a) + bit(sx + 1, sy) * a;
+      const lo = bit(sx, sy + 1) * (8 - a) + bit(sx + 1, sy + 1) * a;
+      if (hi * (8 - b) + lo * b >= (half ? 32 : 26)) out[((top + y) >> 3) * 128 + left + x] |= 1 << ((top + y) & 7);
+    }
+  }
+  return out;
+}
+function paintIdle() {
+  clearTimeout(idleTimer);
+  if (!idleVisible || document.hidden || $('display').hidden) return;
+  const f = $('appearance').elements, now = Math.floor(performance.now() - idleStart);
+  const selected = +f[idleField].value, delay = +f.saver_s.value;
+  const mode = selected === 6 ? (Math.floor(now / 12000) % 2 ? 1 : 5) : selected;
+  const caption = saverModes[mode] + (selected === 6 ? ' · 轮换中' : '') + (!delay && selected ? ' · 未启用' : '');
+  if ($('idleCaption').textContent !== caption) put('idleCaption', caption);
+  if (!mode) return drawOLED($('idleCanvas'), sample(+f.style.value || 0, +previewPage.value));
+  if (mode === 2) return drawOLED($('idleCanvas'), new Uint8Array(1024));
+  if (!window.saverFrames) {
+    if (idleLoading) return;
+    idleLoading = true;
+    const script = document.createElement('script');
+    script.src = 'saver.js';
+    script.onload = paintIdle;
+    script.onerror = () => { idleLoading = false; put('idleCaption', '预览加载失败，点击待机或输出重试'); };
+    document.head.append(script);
+    return;
+  }
+  const {cat, faces} = window.saverFrames;
+  const frame = mode === 1 ? idleFrame(faces, Math.floor(now / 800) % faces.length)
+    : catPreview(idleFrame(cat, Math.floor(now / 30) % cat.length), mode, now);
+  drawOLED($('idleCanvas'), frame);
+  idleTimer = setTimeout(paintIdle, mode === 1 ? 800 - now % 800 : 30);
+}
+function chooseIdle(field = idleField) {
+  idleField = field;
+  idleStart = performance.now();
+  for (const b of all('[data-idle]')) b.setAttribute('aria-pressed', String(b.dataset.idle === field));
+  paintIdle();
+}
+for (const b of all('[data-idle]')) b.onclick = () => chooseIdle(b.dataset.idle);
+$('idleFields').addEventListener('change', e => chooseIdle(e.target.name === 'saver_s' ? idleField : e.target.name));
+new IntersectionObserver(([entry]) => {
+  idleVisible = entry.isIntersecting;
+  if (idleVisible) chooseIdle(); else clearTimeout(idleTimer);
+}).observe($('idleCanvas'));
+document.addEventListener('visibilitychange', paintIdle);
 fields('keys', [
   ['click', '单击', events],
   ['double_click', '双击', events],
@@ -348,9 +419,9 @@ fields('wifi', [
       [5, '5 dBm · 近距'],
     ],
   ],
-  ['sta_ssid', '路由器 Wi-Fi 名称', 'text'],
-  ['ap_ssid', '热点名称', 'text'],
+  ['sta_ssid', '路由器 Wi-Fi 名称', 'text', 'maxlength="32" placeholder="选择网络或手动输入"'],
   ['sta_pass', 'Wi-Fi 新密码', 'password', 'maxlength="63"'],
+  ['ap_ssid', '热点名称', 'text'],
   ['ap_pass', '热点新密码', 'password', 'minlength="8" maxlength="63"'],
   [
     'suffix_len',
@@ -440,7 +511,7 @@ let d = {},
   trendRetryAt = 0,
   energyUnit = 'Wh';
 const sampleData = {
-  fw: '3.1.0',
+  fw: '3.4.0',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',
@@ -469,6 +540,7 @@ const sampleData = {
   pwr_ok: true,
   pmbus_online: true,
   uptime: 26532,
+  connected_ssid: 'Studio Wi-Fi',
   sta_ip: '192.168.31.158',
   ap_ip: '192.168.4.1',
   ap_tx_dbm: 20,
@@ -535,6 +607,7 @@ const mock = {
     hold_ms: 2000,
     dim_s: 120,
     saver_mode: 1,
+    saver_on: 0,
     saver_s: 300,
     max_minutes: 0,
     cycle_s: 0,
@@ -549,6 +622,7 @@ const mock = {
     brightness: 85,
     wifi_enabled: true,
     sta_ssid: 'Studio Wi-Fi',
+    routers: [{name:'Studio Wi-Fi', locked:true}],
     standby_eco: true,
     tx_dbm: 20,
   },
@@ -668,6 +742,17 @@ function simulate(path, body, del) {
       const { page, ...fields } = body;
       sampleData.current_page = page;
       Object.assign(mock.deck, fields);
+    } else if (path === 'settings') {
+      const {sta_ssid, sta_pass, forget_ssid, ap_pass, ...rest} = body;
+      const known = mock.settings.routers;
+      if (forget_ssid) mock.settings.routers = known.filter(a => a.name !== forget_ssid);
+      if (sta_ssid) {
+        const found = known.find(a => a.name === sta_ssid);
+        if (!found) known.push({name:sta_ssid, locked:!!sta_pass});
+        else if (sta_pass !== undefined) found.locked = !!sta_pass;
+      }
+      if (ap_pass !== undefined) mock.settings.ap_pass_set = !!ap_pass;
+      Object.assign(mock.settings, rest, {sta_ssid:mock.settings.routers[0]?.name || ''});
     } else if (mock[path]) Object.assign(mock[path], body);
     sampleData.style = mock.deck.style;
     return { ok: true };
@@ -910,7 +995,7 @@ function timeReady() {
 function renderClock() {
   const ready = timeReady();
   const stamp = ready ? new Date((d.time + 28800) * 1000).toISOString() : '';
-  const state = !online ? '已断开' : updating ? '升级中' : d.sta_connected ? '校时中' : '未联网';
+  const state = !online ? '已断开' : updating ? '升级中' : d.sta_connected ? '网络校时中' : '未联网';
   put('deviceTime', ready ? stamp.slice(11, 19) : state);
   put(
     'clock',
@@ -1154,7 +1239,7 @@ function render() {
   ]);
   put(
     'netInfo',
-    `${d.temporary_ap ? '临时热点' : '热点'} ${d.ap_name || ''} ${d.ap_ip || '未开启'}　路由器 ${d.sta_ip || '未连接'}${d.ap_ip && !net.ap_pass_set ? '。当前配置为开放热点，建议设置密码。' : ''}`,
+    `${d.temporary_ap ? '临时热点' : '热点'} ${d.ap_name || ''} ${d.ap_ip || '未开启'}　路由器 ${d.connected_ssid || ''} ${d.sta_ip || '未连接'}${d.ap_ip && !net.ap_pass_set ? '。当前配置为开放热点，建议设置密码。' : ''}`,
   );
   $('reboot').disabled = d.state !== 'OFF';
   $('install').disabled = d.state !== 'OFF' || !$('file').files.length || updating || demo;
@@ -1416,6 +1501,7 @@ async function loadSettings() {
   net = settings;
   setCooling(net.cooling || example);
   fill('appearance', { ...net, ...cfg });
+  chooseIdle();
   fill('advanced', { boot_mode: +!!net.auto_power_on, ac_delay: 5, ...net, ...cfg });
   bootHint();
   fillNetwork();
@@ -1423,8 +1509,7 @@ async function loadSettings() {
   pageSettings(cfg.pages);
   securityState();
   put('lightValue', net.brightness + '%');
-  for (const k of ['sta', 'ap'])
-    $('network').elements[k + '_pass'].placeholder = net[k + '_pass_set'] ? '已保存 · 留空不变' : '未设置';
+  $('network').elements.ap_pass.placeholder = net.ap_pass_set ? '已保存 · 留空不变' : '未设置';
   ready = true;
 }
 async function loadTrend() {
@@ -1591,10 +1676,64 @@ submit('advanced', async () => {
   Object.assign(cfg, v);
   net.auto_power_on = v.boot_mode === 1;
 });
+let nearby = [];
+function knownRouters() {
+  return net.routers || (net.sta_ssid ? [{ name: net.sta_ssid, locked: !!net.sta_pass_set }] : []);
+}
+function pickRouter(name) {
+  const f = $('network').elements;
+  f.sta_ssid.value = name;
+  f.sta_pass.value = '';
+  if (name) f.boot_network.value = String(+f.boot_network.value | 2);
+  f.boot_network.syncChoice?.();
+  renderNetworkName();
+  (name ? f.sta_pass : f.sta_ssid).focus();
+}
+async function forgetRouter(name) {
+  if (!(await dialog('移除 Wi-Fi？', '将删除「' + name + '」及密码。当前连接会保留到面板重启。', '移除', true, 'danger'))) return;
+  await post('settings', { forget_ssid: name }, '已移除，重启面板后生效');
+  net = await api('settings');
+  if ($('network').elements.sta_ssid.value === name) pickRouter('');
+  renderRouters();
+  renderNetworkName();
+}
+function renderRouters() {
+  const saved = knownRouters(), list = $('routers');
+  put('routerCount', saved.length + ' / ' + (net.router_limit || 5));
+  list.replaceChildren();
+  for (const ap of saved) {
+    const row = document.createElement('div'), label = document.createElement('button');
+    const title = document.createElement('b'), info = document.createElement('small');
+    const found = nearby.find(n => n.name === ap.name);
+    title.textContent = ap.name;
+    info.textContent = [ap.name === d.connected_ssid ? '已连接' : '', ap.locked ? '已加密' : '开放',
+      found ? found.signal + ' dBm' : ''].filter(Boolean).join(' · ');
+    label.type = 'button';
+    label.append(title, info);
+    label.onclick = () => pickRouter(ap.name);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', '移除 ' + ap.name);
+    remove.innerHTML = svg('trash');
+    remove.onclick = () => forgetRouter(ap.name).catch(error);
+    row.append(label, remove);
+    list.append(row);
+  }
+  if (saved.length < (net.router_limit || 5)) {
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.textContent = '＋ 添加 Wi-Fi';
+    add.onclick = () => pickRouter('');
+    list.append(add);
+  }
+}
 function fillNetwork() {
   const mode = net.ap_enabled && net.wifi_enabled && net.keep_ap ? 7 :
     (net.ap_enabled ? 1 : 0) + (net.wifi_enabled ? 2 : 0);
-  fill('network', { ...net, boot_network: mode, suffix_len: cfg.suffix_len ?? 4 });
+  fill('network', { ...net, sta_ssid: '', sta_pass: '', boot_network: mode, suffix_len: cfg.suffix_len ?? 4 });
+  $('ssidList').value = '';
+  $('ssidList').syncChoice?.();
+  renderRouters();
   renderNetworkName();
 }
 submit('network', async () => {
@@ -1603,7 +1742,14 @@ submit('network', async () => {
   obj.wifi_enabled = !!(obj.boot_network & 2);
   obj.keep_ap = obj.boot_network === 7;
   delete obj.boot_network;
-  if (obj.wifi_enabled && (!obj.ap_enabled || obj.keep_ap) && !obj.sta_ssid) throw Error('请扫描或填写要自动连接的路由器名称。');
+  const known = knownRouters(), ap = known.find(n => n.name === obj.sta_ssid);
+  if (obj.sta_pass && (new TextEncoder().encode(obj.sta_pass).length < 8 || new TextEncoder().encode(obj.sta_pass).length > 63))
+    throw Error('加密网络的密码应为 8–63 字节');
+  if (!obj.sta_ssid && obj.sta_pass) throw Error('请先选择或输入路由器名称');
+  if (!obj.sta_ssid) delete obj.sta_ssid;
+  if (obj.sta_ssid && !ap && known.length >= (net.router_limit || 5)) throw Error('已达到保存上限，请先移除一个网络');
+  if (!ap?.locked && !obj.sta_pass && nearby.some(n => n.name === obj.sta_ssid && n.locked)) throw Error('此网络已加密，请填写 Wi-Fi 密码');
+  if (obj.wifi_enabled && (!obj.ap_enabled || obj.keep_ap) && !obj.sta_ssid && !known.length) throw Error('请扫描或填写要自动连接的路由器名称。');
   if (!obj.ap_ssid) throw Error('请保留热点名称，以便使用临时热点。');
   for (const k of ['sta', 'ap']) if (!obj[k + '_pass']) delete obj[k + '_pass'];
   if (!obj.ap_enabled) {
@@ -1630,17 +1776,17 @@ submit('network', async () => {
 async function reloadNetworkSettings() {
   net = await api('settings');
   fillNetwork();
-  for (const k of ['sta', 'ap'])
-    $('network').elements[k + '_pass'].placeholder = net[k + '_pass_set'] ? '已保存 · 留空不变' : '未设置';
+  $('network').elements.ap_pass.placeholder = net.ap_pass_set ? '已保存 · 留空不变' : '未设置';
 }
 async function clearNetworkPassword(kind) {
   const isAp = kind === 'ap';
-  const title = isAp ? '设为开放热点？' : '清空路由器密码？';
+  const name = $('network').elements.sta_ssid.value;
+  const title = isAp ? '设为开放热点？' : '清空「' + name + '」的密码？';
   const text = isAp
     ? '设备热点密码会被清除，重启后连接到热点的设备都能访问后台入口。'
     : '保存后将删除路由器密码。如果原网络需要密码，重启后可能无法连接。';
   if (!(await dialog(title, text, isAp ? '设为开放' : '清空密码', true, isAp ? 'danger' : ''))) return;
-  await post('settings', { [kind + '_pass']: '' }, isAp ? '设备热点已设为开放' : '路由器密码已清空');
+  await post('settings', isAp ? {ap_pass: ''} : {sta_ssid:name, sta_pass:''}, isAp ? '设备热点已设为开放' : '路由器密码已清空');
   await reloadNetworkSettings();
 }
 action('forgetSta', () => clearNetworkPassword('sta'));
@@ -1994,6 +2140,7 @@ async function saveAppearance() {
           keys.filter((k) => !pendingAppearance.has(k)).map((k) => [k, k === 'brightness' ? b[k] : a[k]]),
         ),
       );
+      paintIdle();
       put('lightValue', $('appearance').elements.brightness.value + '%');
     } catch {}
     error(e);
@@ -2008,6 +2155,7 @@ async function saveAppearance() {
 function appearanceChange(e) {
   const input = e.target;
   if (!input.name || !input.checkValidity()) return;
+  if (input.name === 'style') paintIdle();
   pendingAppearance.add(input.name);
   put('saveState', '正在保存…');
   clearTimeout(saveTimer);
@@ -2459,6 +2607,9 @@ $('fanForm').elements.percent.oninput = (e) => ($('fanSlider').value = e.target.
 function renderNetworkName() {
   const fields = $('network').elements,
     n = +fields.suffix_len.value;
+  const saved = knownRouters().find(a => a.name === fields.sta_ssid.value);
+  fields.sta_pass.placeholder = saved?.locked ? '已保存 · 留空不变' : '开放网络可留空';
+  show('forgetSta', !!saved?.locked);
   const suffix = n && d.device_id ? '_' + d.device_id.slice(-n) : '';
   const next = fields.ap_ssid.value + suffix;
   const mode = +fields.boot_network.value;
@@ -2484,7 +2635,15 @@ function renderNetworkName() {
       '/32 字节',
   );
 }
-$('network').oninput = renderNetworkName;
+$('network').oninput = (e) => {
+  if (e.target.name === 'sta_ssid') {
+    const f = $('network').elements;
+    f.sta_pass.value = '';
+    if (f.sta_ssid.value) f.boot_network.value = String(+f.boot_network.value | 2);
+    f.boot_network.syncChoice?.();
+  }
+  renderNetworkName();
+};
 $('network').onchange = renderNetworkName;
 action('scan', async () => {
   const btn = $('scan');
@@ -2493,12 +2652,18 @@ action('scan', async () => {
   show('networkList', false);
   try {
     let res = await api('scan', {});
-    for (let i = 0; res.busy && i < 30; i++) {
+    const until = performance.now() + 21000;
+    while (res.busy && performance.now() < until) {
       await new Promise((resolve) => setTimeout(resolve, 450));
-      res = await api('scan');
+      try { res = await api('scan'); }
+      catch (e) {
+        if (!(e instanceof TypeError || e.name === 'AbortError') || performance.now() >= until) throw e;
+      }
     }
     if (res.busy) throw Error('扫描超时，请重试');
     if (!Array.isArray(res.networks)) throw Error('无线扫描返回异常，请重启后重试');
+    nearby = res.networks;
+    renderRouters();
     if (!res.networks.length) return toast('没有发现 2.4 GHz 网络。ESP32-C3 只支持 2.4 GHz，可手动输入名称');
     $('ssidList').replaceChildren(
       new Option('选择附近 Wi-Fi', ''),
@@ -2515,14 +2680,7 @@ action('scan', async () => {
   }
 });
 $('ssidList').onchange = () => {
-  const el = $('network').elements;
-  if (!$('ssidList').value) return;
-  el.sta_ssid.value = $('ssidList').value;
-  el.boot_network.value = String(+el.boot_network.value | 2);
-  el.boot_network.syncChoice?.();
-  renderNetworkName();
-  el.sta_pass.value = '';
-  el.sta_pass.focus();
+  if ($('ssidList').value) pickRouter($('ssidList').value);
 };
 function securityState() {
   for (const id of ['oldField', 'logout', 'disablePassword']) show(id, !!net.password_set);

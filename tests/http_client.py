@@ -27,7 +27,7 @@ class Mock(BaseHTTPRequestHandler):
         self.end_headers();self.wfile.write(body)
     def do_GET(self):
         if self.path=='/' and not signed_in:return self.reply(Path('main/www/login.html').read_bytes(),'text/html')
-        if self.path in ['/', '/app.js', '/style.css','/samples.js']:
+        if self.path in ['/', '/app.js', '/style.css','/samples.js','/saver.js']:
             name=self.path[1:] or 'index.html'
             return self.reply((Path('main/www')/name).read_bytes(),mimetypes.guess_type(name)[0])
         key=self.path.split('/')[-1]

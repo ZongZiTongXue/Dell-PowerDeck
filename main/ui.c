@@ -99,8 +99,29 @@ static void renderer(void *arg)
     int contrast = -1;
     bool sleeping = false;
     uint32_t last_try = 0;
-    while (xQueueReceive(s_frames, &job, portMAX_DELAY)) {
+    uint32_t next_frame = 0;
+    uint8_t mode = 0, index = 0;
+    TickType_t wait = portMAX_DELAY;
+    for (;;) {
+        // A new job can interrupt the animation immediately for an alarm or wakeup.
+        if (!xQueueReceive(s_frames, &job, wait) && !mode) continue;
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+        uint8_t active = cat_saver(job.data.saver) && !job.data.popup && !job.data.maintenance &&
+                         !job.data.boot && !job.data.event.kind && !job.data.wifi_notice ? job.data.saver : 0;
+        if (mode != active) {
+            mode = active;
+            index = 0;
+            next_frame = now;
+        }
+        wait = portMAX_DELAY;
+        if (mode) {
+            int32_t left = (int32_t)(next_frame - now);
+            if (left > 0) {
+                wait = pdMS_TO_TICKS(left) + 1;
+                continue;
+            }
+            job.data.animation_frame = index;
+        }
         events_flush(now);
         if (!s_ready && arg && now - last_try >= 3000) {
             last_try = now;
@@ -110,7 +131,7 @@ static void renderer(void *arg)
             }
         }
         if (!s_ready) continue;
-        bool blank = job.data.saver == 2 && !job.data.popup && !job.data.maintenance;
+        bool blank = job.data.saver == SAVER_BLANK && !job.data.popup && !job.data.maintenance;
         if (blank != sleeping) {
             if (!bus_enter()) continue;
             u8g2_SetPowerSave(&s_lcd, blank ? 1 : 0);
@@ -125,10 +146,16 @@ static void renderer(void *arg)
         }
         screen_draw(&s_lcd, &job.data);
         const uint8_t *px = u8g2_GetBufferPtr(&s_lcd);
-        if (s_frame_valid && !memcmp(px, s_frame, sizeof(s_frame))) continue;
+        if (!mode && s_frame_valid && !memcmp(px, s_frame, sizeof(s_frame))) continue;
         if (!bus_enter()) continue;
         u8g2_SendBuffer(&s_lcd);
         bus_leave();
+        if (mode) {
+            // Same order as OLED_Update() followed by Delay_ms(30) in the source.
+            index = (index + 1) % CAT_FRAMES;
+            next_frame = (uint32_t)(esp_timer_get_time() / 1000) + CAT_DELAY_MS;
+            wait = pdMS_TO_TICKS(CAT_DELAY_MS);
+        }
         taskENTER_CRITICAL(&s_mux);
         memcpy(s_frame, px, sizeof(s_frame));
         s_frame_valid = true;

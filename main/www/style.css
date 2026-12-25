@@ -2207,3 +2207,56 @@ label {
   .eventRow time { grid-column: 2; }
   #count label { flex: 1 1 84px; min-width: 0; }
 }
+
+.idleLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(250px, 30%);
+  align-items: center;
+  gap: 24px;
+}
+#idleFields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
+.idlePreview {
+  display: grid;
+  gap: 10px;
+  text-align: center;
+  padding: 14px;
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+}
+.idleTabs { display: flex; padding: 3px; border-radius: 10px; background: var(--paper); }
+.idleTabs button {
+  font-size: 13px;
+  padding: 4px 11px;
+  min-height: 28px;
+  color: var(--muted);
+  border: none;
+  border-radius: 7px;
+}
+.idleTabs button[aria-pressed=true] { color: white; background: #305fec; }
+#idleCanvas {
+  width: min(100%, 280px);
+  justify-self: center;
+  image-rendering: pixelated;
+  border: 12px solid #03070c;
+  border-radius: 12px;
+  background: #03070c;
+}
+.routerTitle { margin: 16px 0 8px; }
+#routers { display: grid; gap: 6px; }
+#routers > div {
+  background: var(--bg);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 4px;
+  border-radius: 12px;
+}
+#routers > div button { background: transparent; border: 0; padding: 7px 10px; }
+#routers > div button:first-child { display: grid; text-align: left; justify-content: start; }
+#routers b { overflow-wrap: anywhere; white-space: pre-wrap; }
+#routers > div button:last-child { color: var(--red); }
+#routers > button { border-style: dashed; color: var(--blue); }
+@media (max-width: 760px) {
+  .idleLayout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}

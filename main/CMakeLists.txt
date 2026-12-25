@@ -21,7 +21,7 @@ idf_component_register(
         "web.c"
         "cjson/cJSON.c"
     INCLUDE_DIRS "." "cjson"
-    EMBED_TXTFILES "www/index.html" "www/login.html" "www/style.css" "www/app.js" "www/samples.js"
+    EMBED_TXTFILES "www/index.html" "www/login.html" "www/style.css" "www/app.js" "www/samples.js" "www/saver.js"
     REQUIRES
         u8g2
         esp_driver_gpio

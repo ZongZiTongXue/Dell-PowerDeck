@@ -30,8 +30,6 @@ static void set_defaults(app_settings_t *c)
     c->magic = SETTINGS_MAGIC;
     c->version = SETTINGS_VERSION;
     c->wifi_enabled = true; /* Auto mode starts AP only until a router is configured. */
-    c->sta_ssid[0] = '\0';
-    c->sta_pass[0] = '\0';
     c->ap_enabled = true;
     strlcpy(c->ap_ssid, "Dell-PowerDeck", sizeof(c->ap_ssid));
     c->ap_pass[0] = '\0'; /* open hotspot: no password */
@@ -40,6 +38,40 @@ static void set_defaults(app_settings_t *c)
     c->period_count = 0;
     c->cond_count = 0;
     c->next_task_id = 1;
+}
+
+const saved_wifi_t *router_at(const app_settings_t *cfg, unsigned i)
+{
+    return i == 0 ? &cfg->router : &cfg->additional[i - 1];
+}
+
+static saved_wifi_t *router_slot(app_settings_t *cfg, unsigned i)
+{
+    return i == 0 ? &cfg->router : &cfg->additional[i - 1];
+}
+
+// A missing password keeps the existing credential only for an exact SSID match.
+bool router_update(app_settings_t *cfg, const char *ssid, const char *pass, bool forget)
+{
+    if (!ssid || !*ssid || strlen(ssid) > 32 ||
+        (pass && *pass && (strlen(pass) < 8 || strlen(pass) > 63))) return false;
+    for (unsigned i = 0; i < SAVED_WIFI_MAX; i++) {
+        saved_wifi_t *slot = router_slot(cfg, i);
+        if (*slot->ssid && strcmp(slot->ssid, ssid)) continue;
+        if (forget) {
+            if (!*slot->ssid) return false;
+            for (; i + 1 < SAVED_WIFI_MAX; i++) *router_slot(cfg, i) = *router_at(cfg, i + 1);
+            memset(router_slot(cfg, i), 0, sizeof *slot);
+        } else {
+            if (!*slot->ssid) strlcpy(slot->ssid, ssid, sizeof slot->ssid);
+            if (pass) {
+                memset(slot->pass, 0, sizeof slot->pass);
+                strlcpy(slot->pass, pass, sizeof slot->pass);
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 static void cooling_load(void);
@@ -54,8 +86,10 @@ void settings_init(void)
     esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &h);
     if (err == ESP_OK) {
         size_t sz = sizeof(s_cfg);
+        memset(&s_cfg, 0, sizeof s_cfg);
         err = nvs_get_blob(h, NVS_KEY, &s_cfg, &sz);
-        if (err == ESP_OK && sz == sizeof(s_cfg) && s_cfg.magic == SETTINGS_MAGIC) {
+        bool legacy = sz == offsetof(app_settings_t, additional) && s_cfg.version <= 3;
+        if (err == ESP_OK && (legacy || sz == sizeof(s_cfg)) && s_cfg.magic == SETTINGS_MAGIC) {
             loaded = true;
             ESP_LOGI(TAG, "settings loaded from NVS (v%u, period=%u cond=%u)", (unsigned)s_cfg.version,
                      (unsigned)s_cfg.period_count, (unsigned)s_cfg.cond_count);
@@ -68,7 +102,8 @@ void settings_init(void)
         settings_save();
     } else if (s_cfg.version < SETTINGS_VERSION) {
         // Preserve any password already configured by the owner.
-        s_cfg.keep_ap = false;
+        if (s_cfg.version < 3) s_cfg.keep_ap = false;
+        if (!*s_cfg.router.ssid) memset(&s_cfg.router, 0, sizeof s_cfg.router);
         s_cfg.version = SETTINGS_VERSION;
         settings_save();
         ESP_LOGI(TAG, "settings migrated to v%u", SETTINGS_VERSION);
@@ -259,7 +294,8 @@ bool deck_valid(const deck_settings_t *v)
     return v->boot_mode <= POWER_RESTORE && v->fast_boot <= 1 && v->ac_recover <= 1 &&
            v->ac_delay <= 60 && v->radio_tag == RADIO_TAG &&
            radio_power_valid(v->tx_dbm) && v->standby_eco <= 1 &&
-           v->max_minutes <= 10080 && v->saver_mode <= 2 &&
+           v->max_minutes <= 10080 && saver_standby(v->saver_mode) < SAVER_COUNT &&
+           saver_running(v->saver_mode) < SAVER_COUNT &&
            (v->saver_s == 0 || (v->saver_s >= 10 && v->saver_s <= 3600)) &&
            (v->suffix_len == 0 || v->suffix_len == 3 || v->suffix_len == 4 || v->suffix_len == 6 ||
             v->suffix_len == 12) &&
