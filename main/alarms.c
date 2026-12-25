@@ -19,7 +19,7 @@ static const alarm_rule_t rules[] = {
     {0x8020, ST_VOUT, 0x80, {"P301", "输出过压", "请检查采样线"}},
     {0x8020, ST_VOUT, 0x10, {"P302", "输出欠压", "请检查采样和负载"}},
     {0x8020, ST_VOUT, 0x04, {"P303", "启动电压超时", "请检查输出负载"}},
-    {0x4010, ST_IOUT, 0x40, {"P408", "过流低压关断", "请检查负载和短路"}},
+    {0x4010, ST_IOUT, 0x40, {"P408", "疑似输出短路", "过流低压 检查负载"}},
     {0x4010, ST_IOUT, 0x80, {"P401", "输出过流", "请检查负载和短路"}},
     {0x4010, ST_IOUT, 0x02, {"P402", "输出功率超限", "请降低负载"}},
     {0x4010, ST_IOUT, 0x10, {"P403", "输出欠流", "请检查负载"}},
@@ -101,6 +101,14 @@ alarm_info_t alarm_info(uint32_t code)
         return (alarm_info_t){"E003", "AC 输入异常", "请检查交流供电"};
     case 0x10000 | PSU_FAULT_OUTPUT_LOST:
         return (alarm_info_t){"E004", "输出丢失", "请检查采样和负载"};
+    case 0x10000 | PSU_FAULT_OC_LOW:
+        return (alarm_info_t){"P408", "疑似输出短路", "过流低压 检查负载"};
+    case 0x10000 | PSU_FAULT_OVERCURRENT:
+        return (alarm_info_t){"P401", "输出过流", "请检查负载和短路"};
+    case 0x10000 | PSU_FAULT_INTERLOCK:
+        return (alarm_info_t){"E006", "自动启动锁定", "请检查供电和负载"};
+    case 0x10000 | PSU_FAULT_STORAGE:
+        return (alarm_info_t){"E005", "配置存储异常", "请检查存储"};
     case 0x20000:
         return (alarm_info_t){"W001", "电源中断告警", "请查看高级诊断"};
     case 0x30000:

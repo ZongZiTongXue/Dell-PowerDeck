@@ -75,7 +75,21 @@ with sync_playwright() as pw:
     page.locator('[data-page="7"]').click();page.wait_for_function('sampleData.current_page===7')
     page.locator('[aria-label="上移输出"]').click();page.wait_for_function('mock.deck.pages[0]===7')
     page.locator('#resetOrder').click();page.wait_for_function('mock.deck.pages[0]===0')
-    page.locator('nav [data-go=settings]').click();page.locator('#scan').click();page.locator('#choices [role=option]').filter(has_text='Studio').click();assert page.locator('[name=sta_ssid]').input_value()=='Studio Wi-Fi'
+    page.locator('nav [data-go=settings]').click()
+    assert page.locator('[name=ac_delay]').is_disabled()
+    page.locator('[name=boot_mode] + .choice').click();page.locator('#choices [role=option]').filter(has_text='恢复掉电前状态').click()
+    page.locator('[name=fast_boot]').check();page.locator('[name=ac_recover]').check()
+    page.locator('[name=ac_delay]').fill('7');assert '7 秒' in page.locator('#bootHint').text_content()
+    page.wait_for_selector('#toast',state='hidden',timeout=6000)
+    page.locator('[name=ac_delay]').blur();page.mouse.move(0,0)
+    page.locator('#advanced').evaluate('el=>el.closest("article").scrollIntoView({block:"start"})')
+    page.wait_for_timeout(450)
+    page.locator('#settings article').first.screenshot(path='docs/previews/boot-settings.png',style='header,nav {visibility:hidden!important}')
+    page.locator('#advanced button.primary').click();page.locator('#dismiss').click();page.wait_for_selector('#modal',state='hidden')
+    assert page.evaluate('mock.deck.boot_mode===0')
+    page.locator('#advanced button.primary').click();page.locator('#confirm').click()
+    page.wait_for_function('mock.deck.boot_mode===2 && mock.deck.fast_boot===1 && mock.deck.ac_recover===1 && mock.deck.ac_delay===7')
+    page.locator('#scan').click();page.locator('#choices [role=option]').filter(has_text='Studio').click();assert page.locator('[name=sta_ssid]').input_value()=='Studio Wi-Fi'
     def choose_network(key,label):
         page.locator(f'[name={key}] + .choice').click()
         page.locator('#choices [role=option]').filter(has_text=label).click()
@@ -122,6 +136,10 @@ with sync_playwright() as pw:
     page.wait_for_function('document.querySelector("#modalTitle").textContent.includes("E003")'); assert '输出已关断' in page.locator('#message').text_content();page.locator('#confirm').click();page.wait_for_selector('#diagnostics:visible');assert 'E003' in page.locator('#faultDetail').text_content()
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='未知错误').click();page.locator('#tryAlarm').click();page.wait_for_selector('#modal[open]');assert '未知错误' in page.locator('#modalTitle').text_content();page.locator('#confirm').click()
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='恢复正常').click();page.locator('#tryAlarm').click();page.wait_for_function('!d.alarm_code')
+    page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='疑似输出短路').click()
+    page.locator('#tryAlarm').click();page.wait_for_selector('#modal[open]');assert 'P408' in page.locator('#modalTitle').text_content()
+    assert page.locator('#power').is_disabled()
     assert not errors
+    print('PASS cold start policies, AC delay, cancellation and short circuit fault display')
     print('PASS 40 layouts + curve dragging, validation, strategies, power rule, T3 and clock, 72 OLED previews, chip test, demo style, tasks, power and alarm')
     browser.close()

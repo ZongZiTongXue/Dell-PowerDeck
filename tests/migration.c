@@ -7,6 +7,7 @@
 #include <assert.h>
 #include "settings.h"
 #define ESP_OK 0
+#define ESP_ERR_NVS_NOT_FOUND (-1)
 #define ESP_LOGE(...)
 #define ESP_LOGI(...)
 #define portMUX_TYPE int
@@ -27,10 +28,11 @@ typedef int esp_err_t, nvs_handle_t, SemaphoreHandle_t;
 static struct {
     size_t size;
     uint8_t buf[512];
-} mem[5];
+} mem[6];
 static bool fail_write;
 static int key_index(const char *name)
 {
+    if (!strcmp(name, "output")) return 5;
     if (!strcmp(name, "cooling")) return 4;
     if (!strcmp(name, "cfg")) return 0;
     if (!strcmp(name, "cal")) return 1;
@@ -71,6 +73,10 @@ static int nvs_erase_all(int h)
 int main(void)
 {
     settings_init();
+    assert(!deck_get().boot_mode && !deck_get().fast_boot && !deck_get().ac_recover && deck_get().ac_delay == 5);
+    assert(power_memory_read() == MEMORY_OFF && power_memory_save(MEMORY_ON));
+    settings_init();
+    assert(power_memory_read() == MEMORY_ON);
     assert(cooling_get()->mode == COOL_AUTO);
     cooling_t curve = *cooling_get();
     curve.mode = COOL_CURVE;
@@ -142,6 +148,21 @@ int main(void)
     assert(!memcmp(&old, settings_get(), sizeof old) && !memcmp(&cal, settings_get_cal(), sizeof cal));
     deck_settings_t d = deck_get();
     assert(d.version == 2 && d.double_click == KEY_PREV && d.triple_click == KEY_STYLE && d.suffix_len == 4);
+    assert(d.boot_mode == POWER_START);
+    nvs_set_blob(1, "deck", &d, 36);
+    settings_init();
+    assert(deck_get().boot_mode == POWER_START && deck_get().ac_delay == 5);
+    d.boot_mode = POWER_RESTORE;
+    d.fast_boot = d.ac_recover = 1;
+    d.ac_delay = 2;
+    assert(!deck_save(&d));
+    d.ac_delay = 9;
+    assert(deck_save(&d));
+    settings_init();
+    assert(deck_get().boot_mode == POWER_RESTORE && deck_get().ac_recover && deck_get().fast_boot);
+    mem[2].buf[36] = 0xff;
+    settings_init();
+    assert(deck_get().boot_mode == POWER_STANDBY && !deck_get().ac_recover);
     d.version = 1;
     d.double_click = KEY_STYLE;
     d.triple_click = d.suffix_len = 0xff;

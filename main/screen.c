@@ -299,13 +299,16 @@ static void matrix(u8g2_t *g, const screen_t *s)
         line(g, s, x, 46, y, b, 2);
         u8g2_DrawStr(g, x + 51, y, units[i % 3]);
     }
-    for (int i = 0; i < 3; i++) {
-        char temp[32];
-        number(temp, s->pm.val[TEMP1 + i], 0, "°C");
-        snprintf(b, sizeof b, "T%d", i + 1);
-        u8g2_DrawStr(g, 43 * i + 1, 62, b);
-        line(g, s, 43 * i + 15, 26, 62, temp, 0);
-    }
+    u8g2_DrawVLine(g, 63, 53, 11);
+    float avg = (s->pm.val[TEMP1] + s->pm.val[TEMP2]) * 0.5f;
+    number(b, avg, 1, "°C");
+    u8g2_DrawStr(g, 3, 62, "T");
+    line_band(g, s, 12, 47, 62, b, 2, 53, 64);
+    float rpm = s->pm.val[FAN1];
+    number(b, rpm >= 0 ? rpm : NAN, 0, "");
+    char fan[16];
+    snprintf(fan, sizeof fan, "F %.12s", b);
+    line_band(g, s, 66, 61, 62, fan, 1, 53, 64);
 }
 
 static void flow(u8g2_t *g, const screen_t *s)
@@ -511,7 +514,11 @@ static void dialog(u8g2_t *g, const screen_t *s)
     u8g2_DrawRFrame(g, 1, 17, 126, 47, 3);
     line(g, s, 5, 118, 30, info.hint, 1);
     char state[32];
-    if (!strcmp(info.id, "E999") && s->pm.status_valid)
+    if (s->recovery == 255)
+        strcpy(state, "等待交流恢复");
+    else if (s->recovery)
+        snprintf(state, sizeof state, "%us 后恢复输出", s->recovery);
+    else if (!strcmp(info.id, "E999") && s->pm.status_valid)
         snprintf(state, sizeof state, "状态字 0x%04X", s->pm.status_word);
     else if (fault)
         strcpy(state, "输出已关断");
@@ -519,7 +526,8 @@ static void dialog(u8g2_t *g, const screen_t *s)
         snprintf(state, sizeof state, "告警  当前%s", states[s->state]);
     line(g, s, 5, 118, 44, state, 1);
     line(g, s, 5, 118, 58,
-         s->alarm == 0x40000 ? "请检查存储"
+         s->recovery         ? "按键取消恢复"
+         : s->alarm == 0x40000 ? "请检查存储"
          : fault             ? "单击诊断 长按清除"
                              : "单击收起 双击诊断",
          1);

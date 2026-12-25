@@ -28,7 +28,8 @@ boot_phase_t startup_step(startup_t *b, uint32_t now, bool pressed, bool test)
     if (b->key && now - b->pressed >= 50 && now - b->pressed < 800) b->ap_requested = true;
     b->key = false;
     uint32_t age = now - b->start;
-    b->progress = age >= START_SCREEN_MS ? 100 : age * 100 / START_SCREEN_MS;
+    uint32_t duration = b->fast && !test && !b->cancelled ? 500 : START_SCREEN_MS;
+    b->progress = age >= duration ? 100 : age * 100 / duration;
     if (test && !b->cancelled && psu_ctrl_state() != PSU_STATE_FAULT) {
         if (!b->active) {
             if (!psu_ctrl_request_on()) {
@@ -51,5 +52,5 @@ boot_phase_t startup_step(startup_t *b, uint32_t now, bool pressed, bool test)
         }
         if (age < START_SCREEN_MS) return BOOT_PASS;
     }
-    return age < START_SCREEN_MS ? BOOT_LOADING : BOOT_DONE;
+    return age < duration ? BOOT_LOADING : BOOT_DONE;
 }

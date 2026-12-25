@@ -16,7 +16,7 @@ order=[0,7,6,11,10,2,1,3,5,4,8,9]
 faults=['E003','E001','E002','E004','E005','W002','W001','P100','P401','P301','P500','P700','E999']
 faults[0]='fault'
 frames={}
-for name in [s+'-'+p for s in styles for p in pages]+['warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(72)]:
+for name in [s+'-'+p for s in styles for p in pages]+['matrix-rpm','matrix-na','recovery','P408','oc-trip','warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(72)]:
     raw=Path('build/'+name+'.oled').read_bytes()
     im=Image.new('RGB',(128,64),'#03070d')
     for y in range(64):
@@ -44,7 +44,8 @@ sheet(['sleep0','sleep1','sleep2','sleep3','sleep4','sleep5'],'saver',3)
 sheet(['loaded','idle','zero'],'voltage')
 sheet([s+'-session' for s in styles],'session')
 sheet(['meter-status','window-status','flow-status','meter-voltage','meter-home','fault'],'spacing',3,3)
-sheet(faults+['warning','hold'],'alarms')
+sheet(faults+['warning','hold','recovery','oc-trip','P408'],'alarms')
+sheet(['matrix-rpm','matrix-na','recovery','P408'],'protection',2,4)
 sheet(['window-'+pages[p] for p in order]+['hold'],'power-exe',3,3)
 samples=[[base64.b64encode(Path('build/'+s+'-'+p+'.oled').read_bytes()).decode() for p in pages] for s in styles]
 Path('main/www/samples.js').write_text('const samples='+json.dumps(samples)+';\n')

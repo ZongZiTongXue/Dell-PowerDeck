@@ -155,7 +155,7 @@ static void run_controller(deck_settings_t cfg);
 
 static bool run_startup(deck_settings_t cfg, bool *temporary_ap)
 {
-    startup_t boot = {.start = now_ms()};
+    startup_t boot = {.start = now_ms(), .fast = cfg.fast_boot && !cfg.self_test};
     screen_t s = {.cfg = cfg, .ap_disabled = !settings_get()->ap_enabled};
     uint32_t frame = 0;
     while (true) {
@@ -163,9 +163,19 @@ static bool run_startup(deck_settings_t cfg, bool *temporary_ap)
         uint32_t now = now_ms();
         system_info_tick(now);
         bool pressed = gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL;
-        boot_phase_t phase = startup_step(&boot, now, pressed, cfg.self_test);
+        pmbus_snapshot(&s.pm);
+        psu_supervise(&s.pm, pressed);
+        bool test = cfg.self_test && (boot.active || (now - boot.start >= 300 && psu_auto_ready(&s.pm)));
+        boot_phase_t phase = startup_step(&boot, now, pressed, test);
         s.ap_requested = *temporary_ap = s.ap_disabled && boot.ap_requested;
-        if (phase == BOOT_DONE) return !boot.cancelled && psu_ctrl_state() == PSU_STATE_OFF;
+        if (phase == BOOT_DONE) {
+            if (cfg.self_test && !boot.cancelled && !boot.holding && psu_ctrl_ac_ok()) psu_inhibit_start();
+            return !boot.cancelled && (!cfg.self_test || boot.holding) && psu_ctrl_state() == PSU_STATE_OFF;
+        }
+        if (boot.fast && phase == BOOT_LOADING && !boot.cancelled && !psu_ctrl_fault()) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
         if (phase == BOOT_SAVED && !settings_factory_reset()) phase = BOOT_FAILED;
         if (phase != s.boot || now - frame >= 60) {
             frame = now;
@@ -230,16 +240,42 @@ void app_main(void)
     deck_settings_t cfg = deck_get();
     system_info_init();
     bool temporary_ap = false;
+    bool cold = esp_reset_reason() == ESP_RST_POWERON;
+    bool start = psu_boot_plan(cold, cfg.boot_mode);
+    if (!cold) cfg.self_test = false; // A software restart, OTA or watchdog must not energize the load.
+    if (pmbus_start() != ESP_OK) ESP_LOGE(TAG, "PMBus task unavailable");
     bool allow_start = run_startup(cfg, &temporary_ap);
     psu_finish_startup();
+    if (start && allow_start) {
+        // Keep servicing the GPIO state machine before Wi-Fi initialization can delay it.
+        pmbus_data_t pm;
+        uint32_t began = now_ms();
+        bool requested = false, cancelled = false;
+        do {
+            psu_ctrl_tick();
+            pmbus_snapshot(&pm);
+            bool pressed = gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL;
+            psu_supervise(&pm, pressed);
+            if (pressed) {
+                cancelled = true;
+                psu_ctrl_request_off();
+                break;
+            }
+            if (psu_ctrl_state() == PSU_STATE_FAULT || psu_ctrl_state() == PSU_STATE_ON) break;
+            if (!requested && psu_auto_ready(&pm)) {
+                if (!psu_ctrl_request_on()) break;
+                requested = true;
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+        } while (requested || now_ms() - began < 3000);
+        if (!cancelled && !requested) psu_inhibit_start();
+    }
     s_button.blocked = true; // Require a stable release before accepting any operating gesture.
     s_button.changed = now_ms();
-    if (pmbus_start() != ESP_OK) ESP_LOGE(TAG, "PMBus task unavailable");
     wifi_mgr_start(temporary_ap);
     wifi_status_t network;
     wifi_mgr_get_status(&network);
     if (network.started) web_start();
-    if (allow_start && settings_get()->auto_power_on) psu_ctrl_post_on();
     run_controller(cfg);
 }
 
@@ -328,6 +364,11 @@ static void run_controller(deck_settings_t cfg)
         if (psu_ctrl_take_int_event()) pmbus_refresh();
         uint32_t now = now_ms();
         pmbus_snapshot(&s.pm);
+        bool abort_recovery = psu_recovery_seconds() >= 0 && gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL;
+        psu_supervise(&s.pm, abort_recovery);
+        if (abort_recovery) s_button = (button_t){.blocked = true, .raw = true, .changed = now};
+        int recovery = psu_recovery_seconds();
+        s.recovery = recovery < 0 ? 0 : recovery == 0 ? 255 : (uint8_t)recovery;
         if (psu_ctrl_state() == PSU_STATE_ON && output_missing(&s.pm)) {
             if (!suspect) {
                 suspect = true;

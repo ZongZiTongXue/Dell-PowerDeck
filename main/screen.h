@@ -13,7 +13,7 @@ typedef struct {
     bool ac_ok, pwr_ok, popup, updating, ap_disabled, ap_requested;
     uint8_t page, hold, progress;
     boot_phase_t boot;
-    uint8_t saver;
+    uint8_t saver, recovery; // 255 waits for AC, 1..60 counts down
     uint32_t idle_ms, output_seconds, limit_seconds;
     uint32_t elapsed, alarm;
     char sta_ip[16], ap_ip[16], ssid[33];

@@ -17,6 +17,10 @@ typedef enum {
     PSU_FAULT_AC_LOST,       /* AC_OK dropped while starting / ON            */
     PSU_FAULT_OUTPUT_LOST,   /* PMBus says OFF / VOUT~0 while PWR_OK says OK */
     PSU_FAULT_OTHER,
+    PSU_FAULT_OVERCURRENT,
+    PSU_FAULT_OC_LOW,
+    PSU_FAULT_INTERLOCK,
+    PSU_FAULT_STORAGE,
 } psu_fault_t;
 
 void psu_ctrl_init(void);
@@ -62,4 +66,8 @@ uint32_t psu_limit_seconds(void);
 // Seconds in the current or most recent confirmed output session. UINT32_MAX = none.
 uint32_t psu_output_seconds(void);
 void psu_finish_startup(void);
+bool psu_boot_plan(bool cold, unsigned mode);
+void psu_inhibit_start(void);
+// -1 idle, 0 waiting for AC, positive seconds before a single restart.
+int psu_recovery_seconds(void);
 bool psu_limit_reached(void);

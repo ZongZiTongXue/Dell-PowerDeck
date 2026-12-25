@@ -259,7 +259,7 @@ int main(void)
     s.cfg.hold_ms = 2000;
     s.sys = (system_info_t){.chip = "ESP32-C3 r0.4",
                             .chip_temp = 47.5f,
-                            .version = "2.4.0",
+                            .version = "2.5.0",
                             .date = "Dec 23 2026",
                             .uptime = 112932,
                             .free_heap = 141024};
@@ -308,6 +308,19 @@ int main(void)
         }
         assert(visited == (1u << PAGE_COUNT) - 1 && s.page == PAGE_HOME);
     }
+    s.cfg.style = STYLE_MATRIX;
+    s.pm.val[FAN1] = 10253;
+    screen_draw(&g, &s);
+    frame(&g, "matrix-rpm");
+    memcpy(previous, buf, 1024);
+    s.pm.val[TEMP3] = 90;
+    screen_draw(&g, &s);
+    assert(!memcmp(buf, previous, 1024));
+    s.pm.val[TEMP2] = NAN;
+    s.pm.val[FAN1] = NAN;
+    screen_draw(&g, &s);
+    frame(&g, "matrix-na");
+    memcpy(s.pm.val, val, sizeof val);
     s.cfg.style = STYLE_SPLIT;
     s.page = PAGE_ID;
     s.elapsed = 2050;
@@ -344,6 +357,18 @@ int main(void)
         screen_draw(&g, &s);
         frame(&g, alarm_info(s.alarm).id);
     }
+    s.state = PSU_STATE_FAULT;
+    s.alarm = 0x10000u | PSU_FAULT_AC_LOST;
+    s.recovery = 5;
+    screen_draw(&g, &s);
+    frame(&g, "recovery");
+    s.recovery = 0;
+    s.alarm = 0x10000u | PSU_FAULT_OC_LOW;
+    screen_draw(&g, &s);
+    frame(&g, "P408");
+    s.alarm = 0x10000u | PSU_FAULT_OVERCURRENT;
+    screen_draw(&g, &s);
+    frame(&g, "oc-trip");
     s.popup = false;
     s.alarm = 0;
     s.page = PAGE_HOME;

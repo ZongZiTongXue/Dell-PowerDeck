@@ -16,7 +16,7 @@ typedef enum {
 } boot_phase_t;
 typedef struct {
     uint32_t start, confirmed, pressed, released;
-    bool active, holding, key, cancelled, reset, releasing, ap_requested;
+    bool active, holding, key, cancelled, reset, releasing, ap_requested, fast;
     uint8_t progress;
 } startup_t;
 boot_phase_t startup_step(startup_t *b, uint32_t now, bool pressed, bool test);

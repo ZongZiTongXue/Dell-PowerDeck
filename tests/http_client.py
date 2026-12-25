@@ -14,7 +14,7 @@ state={'slot':'ota_0','state':'OFF','fw':'1.9.9','slot_size':0x1e0000,'style':0,
 config={'style':0,'start_page':0,'cycle_s':0,'dim_s':120,'saver_mode':1,'saver_s':300,'max_minutes':0,'hold_ms':2000,'click':0,'double_click':2,'triple_click':1,'suffix_len':4,'pages':[0,7,6,11,10,2,1,3,5,4,8,9],'scroll_speed':24,'address':88,'profile':1,'rated_w':0,'extended':0,'self_test':0,'linear_offset':0,'temp3_offset':0}
 settings={'ap_enabled':True,'ap_ssid':'Deck','brightness':75,'auto_power_on':False,'sta_pass_set':'yes'}
 cal={k:0 for k in ['vout','iout','vin','iin','pout','pin','temp1','temp2']}
-responses={'cooling':{},'fan':{},'status':state,'deck':config,'settings':settings,'cal':cal,'tasks':{'period':[],'condition':[]}}
+responses={'power':{},'cooling':{},'fan':{},'status':state,'deck':config,'settings':settings,'cal':cal,'tasks':{'period':[],'condition':[]}}
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
 import mimetypes,json
@@ -133,6 +133,14 @@ with sync_playwright() as pw:
     assert page.locator('#ledRed').get_attribute('fill')=='#3e5164'
     page.locator('#dismiss').click();page.wait_for_timeout(650);assert not page.locator('#modal').is_visible()
     state.update(state='OFF',ac_ok=True,alarm_code=0,alarm='',alarm_id='',alarm_hint='')
+    page.wait_for_function('!d.alarm_code')
+    state.update(state='FAULT',ac_ok=True,alarm_code=65539,alarm_id='E003',alarm='AC 输入异常',recovery_seconds=5)
+    page.wait_for_selector('#modal[open]');assert '5 秒' in page.locator('#message').text_content()
+    state.update(recovery_seconds=3);page.wait_for_function('d.recovery_seconds===3')
+    assert '3 秒' in page.locator('#message').text_content() and '取消恢复' in page.locator('#power').text_content()
+    page.locator('#confirm').click();page.wait_for_selector('#modal',state='hidden');page.wait_for_timeout(250)
+    assert calls[-1]==('power',{'on':False})
+    state.update(state='OFF',ac_ok=True,alarm_code=0,alarm='',alarm_id='',alarm_hint='',recovery_seconds=-1)
     page.wait_for_function('!d.alarm_code')
     broken=True;page.evaluate('refresh()');page.wait_for_selector('#modal[open]');assert page.locator('#power').is_disabled();page.locator('#confirm').click();broken=False;page.wait_for_function('online'); assert '自动采样' in page.locator('#chipResult').text_content()
     page.locator('nav [data-go=firmware]').click()

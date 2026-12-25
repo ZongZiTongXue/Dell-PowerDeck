@@ -210,6 +210,7 @@ static esp_err_t api_status(httpd_req_t *req)
     cJSON_AddStringToObject(r, "alarm_id", msg.id);
     cJSON_AddStringToObject(r, "alarm_hint", msg.hint);
     cJSON_AddNumberToObject(r, "alarm_code", alarm);
+    cJSON_AddNumberToObject(r, "recovery_seconds", psu_recovery_seconds());
     cJSON_AddBoolToObject(r, "oled", ui_ready());
     cJSON_AddNumberToObject(r, "limit_remaining", psu_limit_seconds());
     cJSON_AddBoolToObject(r, "limit_reached", psu_limit_reached());
@@ -452,7 +453,7 @@ static esp_err_t api_settings_get(httpd_req_t *req)
     cJSON_AddStringToObject(r, "ap_ssid", c->ap_ssid);
     cJSON_AddStringToObject(r, "ap_pass_set", c->ap_pass[0] ? "yes" : "");
     cJSON_AddNumberToObject(r, "brightness", c->brightness);
-    cJSON_AddBoolToObject(r, "auto_power_on", c->auto_power_on);
+    cJSON_AddBoolToObject(r, "auto_power_on", deck.boot_mode == POWER_START);
     return send_json(req, r);
 }
 
@@ -504,7 +505,10 @@ static esp_err_t api_settings_post(httpd_req_t *req)
         if (b > 100) b = 100;
         c->brightness = (uint8_t)b;
     }
-    if ((v = cJSON_GetObjectItem(j, "auto_power_on")) && cJSON_IsBool(v)) c->auto_power_on = cJSON_IsTrue(v);
+    if ((v = cJSON_GetObjectItem(j, "auto_power_on")) && cJSON_IsBool(v)) {
+        c->auto_power_on = cJSON_IsTrue(v);
+        next_deck.boot_mode = c->auto_power_on ? POWER_START : POWER_STANDBY;
+    }
     bool entering_offline = !c->ap_enabled && !c->wifi_enabled &&
                             (settings_get()->ap_enabled || settings_get()->wifi_enabled);
     if ((entering_offline && !cJSON_IsTrue(cJSON_GetObjectItem(j, "confirm_offline"))) ||
@@ -518,7 +522,7 @@ static esp_err_t api_settings_post(httpd_req_t *req)
     }
     app_settings_t original = *settings_get();
     *settings_get() = next;
-    bool changed_radio = next_deck.suffix_len != old_deck.suffix_len || next_deck.tx_dbm != old_deck.tx_dbm ||
+    bool changed_radio = next_deck.boot_mode != old_deck.boot_mode || next_deck.suffix_len != old_deck.suffix_len || next_deck.tx_dbm != old_deck.tx_dbm ||
                          next_deck.standby_eco != old_deck.standby_eco;
     bool saved = (!changed_radio || deck_save(&next_deck)) && settings_save();
     if (!saved) {
@@ -555,6 +559,10 @@ static esp_err_t api_deck_get(httpd_req_t *req)
     FIELD(address);
     FIELD(extended);
     FIELD(self_test);
+    FIELD(boot_mode);
+    FIELD(fast_boot);
+    FIELD(ac_recover);
+    FIELD(ac_delay);
     FIELD(temp3_offset);
     FIELD(linear_offset);
 #undef FIELD
@@ -622,6 +630,10 @@ static esp_err_t api_deck_post(httpd_req_t *req)
         SET_FIELD(address);
         SET_FIELD(extended);
         SET_FIELD(self_test);
+        SET_FIELD(boot_mode);
+        SET_FIELD(fast_boot);
+        SET_FIELD(ac_recover);
+        SET_FIELD(ac_delay);
 #undef SET_FIELD
         ok = false;
     }

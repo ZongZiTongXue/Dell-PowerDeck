@@ -131,7 +131,14 @@ typedef struct {
     uint16_t saver_s, max_minutes;
     uint8_t saver_mode;
     uint8_t radio_tag, tx_dbm, standby_eco; // previously tail padding in the 36-byte v2 blob
+    uint8_t boot_mode, fast_boot, ac_recover, ac_delay;
 } deck_settings_t;
+
+enum { POWER_STANDBY, POWER_START, POWER_RESTORE };
+// Only the controller task updates the last confirmed state. Never write on each poll.
+enum { MEMORY_OFF, MEMORY_ON, MEMORY_LOCK, MEMORY_OC, MEMORY_OC_LV };
+uint8_t power_memory_read(void);
+bool power_memory_save(uint8_t state);
 
 bool radio_power_valid(int dbm);
 deck_settings_t deck_get(void);

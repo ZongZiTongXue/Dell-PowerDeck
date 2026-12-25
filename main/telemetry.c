@@ -19,6 +19,20 @@ void telemetry_reset(pmbus_data_t *d)
         d->val[i] = NAN;
 }
 
+// PMBus STATUS_IOUT bit 6 identifies overcurrent with low voltage, not a proven short.
+psu_fault_t output_trip(const pmbus_data_t *d)
+{
+    if (!d->online) return PSU_FAULT_NONE;
+    int word = d->status_valid ? d->status_word : d->status[ST_BYTE];
+    if (word < 0 || word == 0xffff || (!d->status_valid && word == 0xff)) return PSU_FAULT_NONE;
+    int iout = d->status[ST_IOUT];
+    if (iout > 0 && iout < 255 && (word & 0x4010)) {
+        if (iout & 0x40) return PSU_FAULT_OC_LOW;
+        if (iout & 0x80) return PSU_FAULT_OVERCURRENT;
+    }
+    return (word & 0x10) ? PSU_FAULT_OVERCURRENT : PSU_FAULT_NONE;
+}
+
 int vout_exp(int mode)
 {
     int e = mode & 31;

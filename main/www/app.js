@@ -293,9 +293,25 @@ fields('profileFields', [
   ['rated_w', '额定功率 W（0 自动）', 'number', 'min="0" max="10000"'],
   ['max_minutes', '最长连续输出（分钟）', 'number', 'min="0" max="10080"'],
   ['extended', '扩展只读采样', 'check'],
-  ['self_test', '开机输出自检', 'check'],
-  ['auto_power_on', '上电自动启动', 'check'],
 ]);
+fields('bootFields', [
+  ['boot_mode', '上电后的输出状态', ['保持待机', '自动开启输出', '恢复掉电前状态']],
+  ['fast_boot', '快速启动', 'check'],
+  ['self_test', '带输出自检', 'check'],
+  ['ac_recover', 'AC 恢复输出', 'check'],
+  ['ac_delay', '稳定等待（秒）', 'number', 'min="3" max="60" value="5"'],
+]);
+function bootHint() {
+  const f = $('advanced').elements;
+  f.ac_delay.disabled = !f.ac_recover.checked;
+  const lines = [
+    ['上电后保持待机。', '上电检查通过后自动开启输出。', '仅在掉电前已正常输出时重新开启。'][+f.boot_mode.value],
+    f.self_test.checked ? '自检会先接通再关断输出。' : f.fast_boot.checked ? '跳过加载画面，保留约 0.5 秒按键窗口。' : '',
+    f.ac_recover.checked ? 'AC 和电源状态连续正常 ' + (f.ac_delay.value || '—') + ' 秒后尝试一次，可按键取消。' : 'AC 波动导致关断后，等待手动处理。',
+  ];
+  put('bootHint', lines.join(''));
+}
+$('bootFields').oninput = $('bootFields').onchange = bootHint;
 fields('wifi', [
   [
     'boot_network',
@@ -408,7 +424,7 @@ let d = {},
   trendLoaded = false,
   energyUnit = 'Wh';
 const sampleData = {
-  fw: '2.4.0',
+  fw: '2.5.0',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',
@@ -492,6 +508,10 @@ const mock = {
     suffix_len: 4,
     extended: 1,
     self_test: 0,
+    boot_mode: 0,
+    fast_boot: 0,
+    ac_recover: 0,
+    ac_delay: 5,
     linear_offset: 0,
     temp3_offset: 0,
     pages: defaultPages.map((p) => p[0]),
@@ -712,6 +732,7 @@ async function dialog(title, msg, yes = '知道了', cancel = false, tone = '') 
     put('modalTitle', title);
     put('message', msg);
     put('confirm', yes);
+    put('dismiss', yes === '取消恢复' ? '仅收起' : '取消');
     show('dismiss', cancel);
     const level = tone || (cancel ? 'ask' : 'notice');
     m.dataset.tone = level;
@@ -880,21 +901,23 @@ function render() {
   put('psuWatts', fmt(d.pout, d.pout >= 1000 ? 0 : 1, 'W'));
   $('ledRed').setAttribute('fill', d.ac_ok ? '#ff4e54' : '#3e5164');
   $('led').setAttribute('fill', d.state === 'ON' && d.pwr_ok ? '#55fca3' : '#3e5164');
-  $('power').disabled = fault || (!on && !d.ac_ok);
-  $('power').classList.toggle('offAction', on);
+  const recovering = fault && d.alarm_id === 'E003' && Number.isFinite(d.recovery_seconds) && d.recovery_seconds >= 0;
+  const recoverText = d.recovery_seconds > 0 ? d.recovery_seconds + ' 秒后尝试恢复输出' : '等待 AC 与电源状态稳定';
+  $('power').disabled = !recovering && (fault || (!on && !d.ac_ok));
+  $('power').classList.toggle('offAction', on || recovering);
   $('power').firstElementChild.innerHTML = svg('power');
-  $('power').lastElementChild.textContent = fault
+  $('power').lastElementChild.textContent = recovering ? '取消恢复' : fault
     ? '输出锁定'
     : d.state === 'STARTING'
       ? '取消启动'
       : on
         ? '关闭输出'
         : '开启输出';
-  show('clear', fault || d.alert);
+  show('clear', !recovering && (fault || d.alert));
   show('alarm', !!d.alarm);
   $('alarm').classList.toggle('faultBlink', !!d.alarm);
   const faultTitle = [d.alarm_id, d.alarm].filter(Boolean).join(' · ');
-  put('alarm', `${faultTitle}  ·  查看诊断`);
+  put('alarm', [faultTitle, recovering ? recoverText : '', '查看诊断'].filter(Boolean).join(' · '));
   put('faultDetail', d.alarm_code ? [faultTitle, d.alarm_hint].filter(Boolean).join('，') : '当前无活动告警');
   all('[data-value]').forEach((el) => {
     let k = el.dataset.value;
@@ -1105,21 +1128,29 @@ function render() {
           ? '请先关闭输出并清除故障。'
           : '升级完成后自动重启。设置、校准和任务会保留。',
     );
+  const recoveryMessage = '输出已关断。' + recoverText + '。\n按 BOOT 或点击“取消恢复”可阻止自动启动。';
+  const modal = $('modal');
+  if (modal.open && modal.dataset.tone === 'fault' && $('modalTitle').textContent.startsWith('E003')) {
+    if (recovering) put('message', recoveryMessage);
+    else if (!d.alarm_code || ($('confirm').textContent === '取消恢复' && d.alarm_code === lastAlarm))
+      modal._closeDialog?.(false);
+  }
   if (d.alarm_code && d.alarm_code !== lastAlarm)
     dialog(
       faultTitle || '未知错误',
-      [
+      recovering ? recoveryMessage : [
         fault ? '输出已关断。排除故障后再清除锁存。' : '设备告警',
         d.alarm_hint,
         Number.isFinite(d.status_word) ? '状态字 ' + hex(d.status_word, 4) : '',
       ]
         .filter(Boolean)
         .join('\n'),
-      '查看诊断',
+      recovering ? '取消恢复' : '查看诊断',
       true,
       fault ? 'fault' : 'warning',
     ).then((v) => {
-      if (v) go('diagnostics');
+      if (v && recovering) cancelRecovery().catch(error);
+      else if (v) go('diagnostics');
     });
   lastAlarm = d.alarm_code;
 }
@@ -1219,6 +1250,14 @@ if (demo) {
         status_word: 0x284a,
         flags: 'INPUT,PG#,OFF,VIN_UV,CML',
       });
+    } else if (id === 'P408' || id === 'P401') {
+      simulate('power', { on: false });
+      Object.assign(sampleData, {
+        state: 'FAULT', alarm_code: id === 'P408' ? 65543 : 65542, alarm_id: id,
+        alarm: id === 'P408' ? '疑似输出短路' : '输出过流',
+        alarm_hint: id === 'P408' ? '过流伴低压，请断电检查负载和接线。' : '请检查负载和短路',
+        status_word: 0x4010, flags: 'IOUT,OC',
+      });
     } else if (id === 'P201') {
       Object.assign(sampleData, {
         alarm_code: 0x50004,
@@ -1294,7 +1333,8 @@ async function loadSettings() {
   net = settings;
   setCooling(net.cooling || example);
   fill('appearance', { ...net, ...cfg });
-  fill('advanced', { ...net, ...cfg });
+  fill('advanced', { boot_mode: +!!net.auto_power_on, ac_delay: 5, ...net, ...cfg });
+  bootHint();
   fillNetwork();
   loadCalibration({ ...cal, linear_offset: cfg.linear_offset, temp3_offset: cfg.temp3_offset });
   pageSettings(cfg.pages);
@@ -1395,7 +1435,12 @@ async function waitPowerState(expected, timeout = 4500) {
   }
   return false;
 }
+async function cancelRecovery() {
+  await post('power', { on: false }, '已发送取消恢复请求');
+  await refresh();
+}
 action('power', async () => {
+  if (d.state === 'FAULT' && d.recovery_seconds >= 0) return cancelRecovery();
   const on = d.state === 'OFF';
   if (
     !(await dialog(
@@ -1424,7 +1469,9 @@ for (const id of ['clear', 'resetFault'])
     }
   });
 submit('advanced', async () => {
-  const { auto_power_on, ...v } = values('advanced');
+  const v = values('advanced');
+  v.fast_boot = +v.fast_boot;
+  v.ac_recover = +v.ac_recover;
   v.extended = +v.extended;
   v.self_test = +v.self_test;
   if (
@@ -1439,18 +1486,13 @@ submit('advanced', async () => {
   )
     return;
   if (
-    (v.self_test || auto_power_on) &&
-    !(await dialog('启用自动输出？', '重启或升级后，控制板可能自动接通所连接的负载。', '确认启用', true))
+    (v.self_test || v.boot_mode || v.ac_recover) &&
+    !(await dialog('允许自动接通负载？', $('bootHint').textContent + '\n仅用于允许无人值守重新上电的负载。', '确认保存', true, 'danger'))
   )
     return;
-  await post('deck', v, '');
+  await post('deck', v, d.address === v.address ? '电源配置已保存' : '地址已保存，重启生效');
   Object.assign(cfg, v);
-  await post(
-    'settings',
-    { auto_power_on },
-    d.address === v.address ? '电源配置已保存' : '地址已保存，重启生效',
-  );
-  net.auto_power_on = auto_power_on;
+  net.auto_power_on = v.boot_mode === 1;
 });
 function fillNetwork() {
   const mode = (net.ap_enabled ? 1 : 0) + (net.wifi_enabled && net.sta_ssid ? 2 : 0);
@@ -1625,8 +1667,8 @@ action('clearTasks', async () => {
   }
 });
 const bootNotice = () =>
-  cfg.self_test || net.auto_power_on
-    ? '注意：设备已启用带输出自检或自动启动，重启会接通负载。'
+  cfg.self_test || cfg.boot_mode || net.auto_power_on
+    ? '软件重启跳过自检与上电启动策略。已启用的定时任务仍可能接通负载。'
     : '重启期间将短暂失去连接。';
 action('reboot', async () => {
   if (await dialog('重启控制板？', bootNotice(), '重启', true)) {

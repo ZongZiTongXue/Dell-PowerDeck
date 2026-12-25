@@ -200,8 +200,25 @@ static portMUX_TYPE s_deck_mux = portMUX_INITIALIZER_UNLOCKED;
 _Static_assert(offsetof(deck_settings_t, saver_s) == 28 && offsetof(deck_settings_t, temp3_offset) == 20,
                "deck NVS layout");
 
-_Static_assert(sizeof(deck_settings_t) == 36 && offsetof(deck_settings_t, radio_tag) == 33,
-               "radio settings must only reuse trailing padding");
+_Static_assert(sizeof(deck_settings_t) == 40 && offsetof(deck_settings_t, boot_mode) == 36,
+               "preserve the first 36 bytes for migration");
+
+uint8_t power_memory_read(void)
+{
+    uint8_t state = MEMORY_LOCK;
+    size_t size = sizeof state;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return MEMORY_LOCK;
+    esp_err_t err = nvs_get_blob(h, "output", &state, &size);
+    nvs_close(h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return MEMORY_OFF;
+    return err == ESP_OK && size == 1 && state <= MEMORY_OC_LV ? state : MEMORY_LOCK;
+}
+
+bool power_memory_save(uint8_t state)
+{
+    return state <= MEMORY_OC_LV && save_blob("output", &state, sizeof state);
+}
 enum { RADIO_TAG = 0xA7 };
 bool radio_power_valid(int dbm)
 {
@@ -210,7 +227,9 @@ bool radio_power_valid(int dbm)
 
 bool deck_valid(const deck_settings_t *v)
 {
-    return v->radio_tag == RADIO_TAG && radio_power_valid(v->tx_dbm) && v->standby_eco <= 1 &&
+    return v->boot_mode <= POWER_RESTORE && v->fast_boot <= 1 && v->ac_recover <= 1 &&
+           v->ac_delay >= 3 && v->ac_delay <= 60 && v->radio_tag == RADIO_TAG &&
+           radio_power_valid(v->tx_dbm) && v->standby_eco <= 1 &&
            v->max_minutes <= 10080 && v->saver_mode <= 2 &&
            (v->saver_s == 0 || (v->saver_s >= 10 && v->saver_s <= 3600)) &&
            (v->suffix_len == 0 || v->suffix_len == 3 || v->suffix_len == 4 || v->suffix_len == 6 ||
@@ -234,11 +253,18 @@ void deck_load(bool legacy)
 {
     nvs_handle_t h;
     size_t sz = sizeof(s_deck);
+    bool missing = false;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         esp_err_t err = nvs_get_blob(h, "deck", &s_deck, &sz);
+        missing = err == ESP_ERR_NVS_NOT_FOUND;
         nvs_close(h);
-        if (err == ESP_OK && (sz == sizeof(s_deck) || (sz == 28 && s_deck.version == 1))) {
+        if (err == ESP_OK && (sz == sizeof(s_deck) || sz == 36 || (sz == 28 && s_deck.version == 1))) {
             bool upgrade = s_deck.version == 1;
+            if (sz <= 36) {
+                s_deck.boot_mode = s_cfg.auto_power_on ? POWER_START : POWER_STANDBY;
+                s_deck.ac_delay = 5;
+                s_deck.fast_boot = s_deck.ac_recover = 0;
+            }
             if (upgrade) {
                 s_deck.version = 2;
                 s_deck.saver_s = 300;
@@ -256,13 +282,15 @@ void deck_load(bool legacy)
                 s_deck.standby_eco = 1;
             }
             if (deck_valid(&s_deck)) {
-                if (upgrade && !deck_save(&s_deck)) ESP_LOGE(TAG, "Could not persist key migration");
+                if (sz < sizeof s_deck && !deck_save(&s_deck)) ESP_LOGE(TAG, "Could not persist key migration");
                 return;
             }
         }
     }
     deck_settings_t initial = {
         .version = 2,
+        .boot_mode = missing && legacy && s_cfg.auto_power_on ? POWER_START : POWER_STANDBY,
+        .ac_delay = 5,
         .radio_tag = RADIO_TAG,
         .tx_dbm = 20,
         .standby_eco = 1,

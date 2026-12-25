@@ -76,6 +76,16 @@ static void gpio_set_level(int pin, int level)
     if (pin == 10) kill_changed = ms;
     gpio[pin] = level;
 }
+static uint8_t record;
+static bool fail_record;
+static deck_settings_t policy = {.ac_delay = 5};
+deck_settings_t deck_get(void) { return policy; }
+uint8_t power_memory_read(void) { return record; }
+bool power_memory_save(uint8_t state) {
+    if (fail_record) return false;
+    record = state;
+    return true;
+}
 #include "psu_ctrl.c"
 #include "startup.c"
 static bool clock_ready;
@@ -398,5 +408,133 @@ int main(void)
     off();
     advance(1);
     off();
+    gpio[7] = 0;
+    advance(1);
+    advance(101);
+    assert(record == MEMORY_OFF);
+    assert(!psu_boot_plan(true, POWER_RESTORE));
+    assert(psu_boot_plan(true, POWER_START));
+    record = MEMORY_ON;
+    assert(!psu_boot_plan(false, POWER_START));
+    record = MEMORY_ON;
+    assert(!psu_boot_plan(true, POWER_STANDBY));
+    record = MEMORY_ON;
+    assert(psu_boot_plan(true, POWER_RESTORE) && record == MEMORY_OFF);
+    psu_finish_startup();
+    startup_t fast = {.start = ms, .fast = true};
+    assert(startup_step(&fast, ms+499, false, false) == BOOT_LOADING);
+    assert(startup_step(&fast, ms+500, false, false) == BOOT_DONE);
+    fast = (startup_t){.start = ms, .fast = true};
+    assert(startup_step(&fast, ms+180, true, false) == BOOT_RESET);
+    assert(startup_step(&fast, ms+500, false, false) == BOOT_LOADING && fast.ap_requested && fast.cancelled);
+    telemetry_reset(&pm);
+    pm.online = pm.status_valid = true;
+    pm.status_word = 0x0842;
+    pm.sampled_ms = ms;
+    assert(psu_auto_ready(&pm));
+    gpio[5] = 0;
+    assert(!psu_auto_ready(&pm));
+    gpio[5] = 1;
+    pm.status_word = 0xffff;
+    assert(!psu_auto_ready(&pm));
+    pm.status_word = 0x0842;
+    pm.online = false;
+    assert(!psu_auto_ready(&pm));
+    pm.online = true;
+    assert(psu_ctrl_request_on());
+    gpio[7] = 1; advance(0); advance(100);
+    gpio[0] = gpio[7] = 0; advance(0); advance(100);
+    assert(psu_recovery_seconds() < 0 && record == MEMORY_ON); // disabled, no live restart
+    gpio[0] = 1; advance(0); advance(100);
+    psu_ctrl_request_off();
+    assert(record == MEMORY_OFF);
+    psu_ctrl_clear_fault();
+    policy.ac_recover = 1;
+    for (int i = 0; i < 6; i++) {
+        assert(psu_ctrl_request_on());
+        assert(record == MEMORY_LOCK);
+        gpio[7] = 1;
+        advance(0); advance(100);
+        assert(record == MEMORY_ON);
+        gpio[0] = gpio[7] = 0;
+        advance(0); advance(100);
+        assert(psu_ctrl_fault() == PSU_FAULT_AC_LOST && psu_recovery_seconds() == 0 && record == MEMORY_ON);
+        off();
+        gpio[0] = 1;
+        advance(0); advance(100);
+        pm.sampled_ms = ms;
+        psu_supervise(&pm, false);
+        assert(psu_recovery_seconds() == 5);
+        advance(2000);
+        psu_supervise(&pm, false);
+        assert(psu_recovery_seconds() == 0); // stale data
+        pm.sampled_ms = ms;
+        psu_supervise(&pm, false);
+        advance(4999);
+        pm.sampled_ms = ms;
+        psu_supervise(&pm, false);
+        assert(psu_recovery_seconds() == 1);
+        off();
+        if (i == 0) psu_ctrl_post_off();
+        if (i == 1) policy.ac_recover = 0;
+        if (i == 2) { pm.status_word = 0x4010; pm.status[ST_IOUT] = 0x40; }
+        if (i == 3) { pm.status_word = 0x10; pm.status[ST_IOUT] = 0x80; }
+        advance(1);
+        psu_supervise(&pm, i == 4);
+        assert(psu_recovery_seconds() == -1);
+        if (i < 5) off();
+        if (i == 2 || i == 3) {
+            assert(record == (i == 2 ? MEMORY_OC_LV : MEMORY_OC));
+            assert(!psu_boot_plan(true, POWER_START));
+            psu_finish_startup();
+            assert(psu_ctrl_fault() == (i == 2 ? PSU_FAULT_OC_LOW : PSU_FAULT_OVERCURRENT));
+            pm.status_word = 0x0842; pm.status[ST_IOUT] = 0;
+        }
+        if (i == 5) {
+            assert(psu_ctrl_state() == PSU_STATE_STARTING);
+            gpio[7] = 1; advance(0); advance(100);
+            assert(psu_ctrl_state() == PSU_STATE_ON && record == MEMORY_LOCK);
+            gpio[0] = gpio[7] = 0; advance(0); advance(100);
+            assert(psu_recovery_seconds() == -1 && record == MEMORY_LOCK);
+            gpio[0] = 1; advance(0); advance(100);
+        }
+        policy.ac_recover = 1;
+        psu_ctrl_clear_fault();
+        if (i == 2 || i == 3) {
+            assert(!psu_ctrl_request_on());
+            advance(100);
+            pm.sampled_ms = ms;
+            psu_supervise(&pm, false);
+            assert(psu_ctrl_state() == PSU_STATE_OFF);
+        }
+    }
+    gpio[0] = 0; advance(0); advance(100);
+    assert(psu_recovery_seconds() == -1 && record == MEMORY_OFF);
+    gpio[0] = 1; advance(0); advance(100); psu_ctrl_clear_fault();
+    assert(psu_ctrl_request_on());
+    gpio[7] = 1; advance(0); advance(100);
+    pm.status_word = 0x4000;
+    pm.status[ST_IOUT] = 0xff;
+    psu_supervise(&pm, false);
+    assert(psu_ctrl_state() == PSU_STATE_ON);
+    pm.status[ST_IOUT] = 0xc0;
+    psu_supervise(&pm, false);
+    off();
+    assert(psu_ctrl_fault() == PSU_FAULT_OC_LOW && record == MEMORY_OC_LV);
+    gpio[7] = 0; advance(0); advance(100);
+    psu_ctrl_clear_fault();
+    advance(100);
+    pm.sampled_ms = ms;
+    psu_supervise(&pm, false);
+    assert(psu_ctrl_fault() == PSU_FAULT_OC_LOW);
+    pm.status_word = 0x0842;
+    pm.status[ST_IOUT] = 0;
+    advance(100); pm.sampled_ms = ms;
+    psu_supervise(&pm, false);
+    assert(psu_ctrl_state() == PSU_STATE_OFF && record == MEMORY_OFF);
+    fail_record = true;
+    assert(!psu_ctrl_request_on() && psu_ctrl_fault() == PSU_FAULT_STORAGE);
+    off();
+    puts("PASS AC recovery interlocks, cooldown, cancellation, overcurrent, cold boot, fast boot, memory");
     puts("PASS GPIO sequencing, debounce, interrupt, fault latch, OTA, condition timer, overnight schedule");
 }

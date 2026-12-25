@@ -1303,6 +1303,26 @@ label {
 #networkList {
   margin: 16px 0;
 }
+.bootTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 14px;
+  padding-top: 18px;
+  border-top: 1px solid var(--edge);
+  font-size: 15px;
+}
+.bootTitle i { color: var(--blue); }
+#advanced .bootHint {
+  background: var(--pale);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 12px 14px;
+  line-height: 1.85;
+}
+#bootFields > label:first-child { grid-column: 1 / -1; }
+#bootFields .check { min-width: 0; }
+#bootFields input:disabled { opacity: .5; }
 .panel p {
   overflow-wrap: anywhere;
 }

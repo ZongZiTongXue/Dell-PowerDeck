@@ -457,6 +457,8 @@
             <div class="row wrap">
               <select id="demoFault" aria-label="告警示例">
                 <option value="E003">AC 输入异常</option>
+                <option value="P408">疑似输出短路</option>
+                <option value="P401">输出过流</option>
                 <option value="P201">电源过温</option>
                 <option value="E999">未知错误</option>
                 <option value="">恢复正常</option>
@@ -516,10 +518,11 @@
                   自动模式优先识别 D495E-S1。带 ~
                   的读数为推测值，仅供参考。请在待机时核对型号并选择解码方式。地址修改需重启，扩展读取可能引起不支持命令告警。
                 </p>
-                <p>
-                  每次开机显示
-                  Loading。开启自检后会给负载通电，检测到输出就绪后自动关断。自动启动会随后再次开启输出。
-                </p>
+                <h3 class="bootTitle"><i data-icon="power"></i>上电与恢复</h3>
+                <div class="fields" id="bootFields"></div>
+                <p class="bootHint" id="bootHint" aria-live="polite"></p>
+                <p>快速启动跳过 Loading，保留按键和安全检查。带输出自检会短暂接通负载，启用后优先执行完整自检。</p>
+                <p>AC 恢复仅适用于原本正在输出且控制板未断电的情况。过流、疑似短路等故障保持锁定。</p>
                 <button class="primary">保存电源配置</button>
               </form>
             </article>

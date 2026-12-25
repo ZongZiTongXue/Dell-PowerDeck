@@ -40,6 +40,9 @@ typedef struct {
     char mfr_id[33], mfr_model[33], mfr_rev[33], mfr_serial[33], mfr_date[33], mfr_location[33];
 } pmbus_data_t;
 
+psu_fault_t output_trip(const pmbus_data_t *d);
+bool psu_auto_ready(const pmbus_data_t *d);
+void psu_supervise(const pmbus_data_t *d, bool cancel);
 void telemetry_reset(pmbus_data_t *d);
 int vout_exp(int mode);
 float linear11(uint16_t raw);

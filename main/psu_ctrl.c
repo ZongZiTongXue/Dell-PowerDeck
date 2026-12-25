@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 
 #include "board.h"
+#include "telemetry.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -21,10 +22,30 @@ static atomic_uint remaining_seconds;
 static int64_t on_since;
 static atomic_uint session_seconds = UINT32_MAX;
 
+static atomic_int recovery = -1;
+static uint32_t clean_since, clear_at;
+static bool clearing_trip;
+static bool booting, retry_used;
+static uint8_t memory;
+
+static bool remember(uint8_t state)
+{
+    if (memory == state) return true;
+    if (power_memory_save(state)) {
+        memory = state;
+        return true;
+    }
+    recovery = -1;
+    s_fault = PSU_FAULT_STORAGE;
+    s_state = PSU_STATE_FAULT;
+    return false;
+}
+
 uint32_t psu_output_seconds(void) { return session_seconds; }
 
 void psu_finish_startup(void)
 {
+    booting = false;
     // The short Loading self-test is not a user output session.
     if (s_state != PSU_STATE_ON) session_seconds = UINT32_MAX;
 }
@@ -153,6 +174,10 @@ const char *psu_ctrl_fault_str(psu_fault_t f)
         return "AC lost";
     case PSU_FAULT_OUTPUT_LOST:
         return "output lost (PMBus OFF)";
+    case PSU_FAULT_OVERCURRENT: return "output overcurrent";
+    case PSU_FAULT_OC_LOW: return "overcurrent with low output voltage";
+    case PSU_FAULT_INTERLOCK: return "automatic start inhibited";
+    case PSU_FAULT_STORAGE: return "storage failure";
     default:
         return "other";
     }
@@ -179,9 +204,14 @@ static void outputs_stop(void)
 
 static void fault_enter(psu_fault_t f)
 {
+    bool interrupted = f == PSU_FAULT_AC_LOST && !booting && s_state == PSU_STATE_ON && !retry_used;
+    bool idle_loss = f == PSU_FAULT_AC_LOST && s_state == PSU_STATE_OFF;
     outputs_stop();
+    recovery = interrupted && deck_get().ac_recover ? 0 : -1;
     s_state = PSU_STATE_FAULT;
     s_fault = f;
+    if (!interrupted && !idle_loss)
+        remember(f == PSU_FAULT_OC_LOW ? MEMORY_OC_LV : f == PSU_FAULT_OVERCURRENT ? MEMORY_OC : MEMORY_LOCK);
     s_state_ms = now_ms();
     ESP_LOGE(TAG, "FAULT latched: %s (%s) -- outputs released", psu_ctrl_fault_str(f),
              psu_ctrl_state_str(s_state));
@@ -234,6 +264,8 @@ void psu_ctrl_init(void)
 
     s_state = PSU_STATE_OFF;
     s_fault = PSU_FAULT_NONE;
+    booting = retry_used = clearing_trip = false;
+    recovery = -1;
     s_alert = false;
     s_int_event = false;
     s_int_prev_low = false;
@@ -254,7 +286,7 @@ void psu_ctrl_init(void)
 
 bool psu_ctrl_request_on(void)
 {
-    if (s_state != PSU_STATE_OFF) {
+    if (s_state != PSU_STATE_OFF || clearing_trip) {
         return false;
     }
     if (!psu_ctrl_ac_ok()) {
@@ -267,6 +299,13 @@ bool psu_ctrl_request_on(void)
     if (allowed) s_starting = true;
     taskEXIT_CRITICAL(&s_gate);
     if (!allowed) return false;
+    // An interrupted start must not be interpreted as a successful output after a reset.
+    if (!remember(MEMORY_LOCK) || !psu_ctrl_ac_ok() || (atomic_load(&s_requests) & (REQ_OFF | REQ_CLEAR))) {
+        taskENTER_CRITICAL(&s_gate);
+        s_starting = false;
+        taskEXIT_CRITICAL(&s_gate);
+        return false;
+    }
     ESP_LOGI(TAG, "start: PS_KILL=HIGH -> %d ms -> PS_ON=HIGH", PSU_START_STEP_MS);
     outputs_start();
     s_state = PSU_STATE_STARTING;
@@ -281,19 +320,28 @@ bool psu_ctrl_request_on(void)
 
 void psu_ctrl_request_off(void)
 {
-    if (s_state == PSU_STATE_OFF || s_state == PSU_STATE_FAULT) {
+    recovery = -1;
+    if (s_state == PSU_STATE_FAULT) {
+        if (s_fault == PSU_FAULT_AC_LOST && memory == MEMORY_ON) remember(MEMORY_OFF);
         return;
     }
+    if (s_state == PSU_STATE_OFF) return;
     ESP_LOGI(TAG, "stop: PS_ON=LOW -> %d ms -> PS_KILL=LOW", PSU_STOP_STEP_MS);
     outputs_stop();
+    retry_used = false;
+    if (!remember(MEMORY_OFF)) return;
     s_state = PSU_STATE_OFF;
     s_fault = PSU_FAULT_NONE;
     s_state_ms = now_ms();
 }
 
-void psu_ctrl_clear_fault(void)
+static void release_latch(void)
 {
+    clearing_trip = false;
     if (s_state == PSU_STATE_FAULT) {
+        recovery = -1;
+        if (!remember(MEMORY_OFF)) return;
+        retry_used = false;
         s_state = PSU_STATE_OFF;
         s_fault = PSU_FAULT_NONE;
         s_state_ms = now_ms();
@@ -302,6 +350,17 @@ void psu_ctrl_clear_fault(void)
     s_alert = false;
     s_int_event = false;
     s_int_prev_low = psu_ctrl_ps_int_low();
+}
+
+void psu_ctrl_clear_fault(void)
+{
+    if (s_fault == PSU_FAULT_OVERCURRENT || s_fault == PSU_FAULT_OC_LOW) {
+        // CLEAR_FAULTS is asynchronous. Never re-arm using the old cached measurement.
+        clearing_trip = true;
+        clear_at = now_ms();
+        return;
+    }
+    release_latch();
 }
 
 void psu_ctrl_post_on(void)
@@ -361,6 +420,10 @@ void psu_ctrl_tick(void)
             uint32_t took = now - s_state_ms;
             on_since = esp_timer_get_time();
             session_seconds = 0;
+            if (!booting && !retry_used && !remember(MEMORY_ON)) {
+                outputs_stop();
+                return;
+            }
             s_state = PSU_STATE_ON;
             limit_reached = false;
             s_state_ms = now;
@@ -378,7 +441,7 @@ void psu_ctrl_tick(void)
     } else if (s_state == PSU_STATE_OFF) {
         /* AC loss must also be reported while sitting in standby (no output):
          * previously AC_OK was only looked at in STARTING / ON. */
-        if (!ac) {
+        if (!ac && !booting) {
             ESP_LOGW(TAG, "AC lost while OFF -> AC_LOST fault");
             fault_enter(PSU_FAULT_AC_LOST);
         }
@@ -390,6 +453,116 @@ void psu_ctrl_tick(void)
         ESP_LOGW(TAG, "PS_INT_L asserted (falling edge) -> alert latched");
     }
     s_int_prev_low = int_low;
+}
+
+// Only called by the controller task. A cold start is distinct from a software/OTA reset.
+bool psu_boot_plan(bool cold, unsigned mode)
+{
+    booting = true;
+    memory = power_memory_read();
+    if (memory >= MEMORY_LOCK) {
+        fault_enter(memory == MEMORY_OC_LV ? PSU_FAULT_OC_LOW :
+                    memory == MEMORY_OC ? PSU_FAULT_OVERCURRENT : PSU_FAULT_INTERLOCK);
+        return false;
+    }
+    bool restore = memory == MEMORY_ON;
+    if (!remember(MEMORY_OFF)) return false;
+    return cold && (mode == POWER_START || (mode == POWER_RESTORE && restore));
+}
+
+void psu_inhibit_start(void)
+{
+    if (s_state == PSU_STATE_OFF) fault_enter(PSU_FAULT_INTERLOCK);
+}
+
+bool psu_auto_ready(const pmbus_data_t *d)
+{
+    // Require current, valid status. Standby OFF, PG# and unsupported-command CML are common on D495.
+    if (!s_ac_stable || !psu_ctrl_ac_ok() || s_pg_stable || psu_ctrl_pwr_ok() || psu_ctrl_ps_int_low() ||
+        psu_maintenance() || !d->online || !d->status_valid || now_ms() - d->sampled_ms > 1500 ||
+        (d->status_word & ~0x0842u) || (atomic_load(&s_requests) & (REQ_CLEAR | REQ_OFF))) return false;
+    int cml = d->status[ST_CML];
+    if ((d->status_word & 2) && cml > 0 && cml < 255 && (cml & 0x39)) return false;
+    int iout = d->status[ST_IOUT];
+    return !(iout > 0 && iout < 255 && (iout & 0xc2));
+}
+
+static void cancel_recovery(void)
+{
+    if (recovery >= 0) {
+        recovery = -1;
+        remember(MEMORY_OFF);
+    }
+}
+
+int psu_recovery_seconds(void) { return recovery; }
+
+void psu_supervise(const pmbus_data_t *d, bool cancel)
+{
+    uint32_t now = now_ms();
+    psu_fault_t trip = output_trip(d);
+    if (clearing_trip) {
+        if (now - clear_at > 3000) clearing_trip = false;
+        else if ((int32_t)(d->sampled_ms - clear_at) > 0 && d->online && d->status_valid &&
+                 !trip && psu_auto_ready(d)) {
+            release_latch();
+            return;
+        }
+    }
+    if (trip && (s_state != PSU_STATE_FAULT || s_fault == PSU_FAULT_AC_LOST ||
+                 s_fault == PSU_FAULT_PWR_OK_LOST || s_fault == PSU_FAULT_OUTPUT_LOST ||
+                 s_fault == PSU_FAULT_START_TIMEOUT || (s_fault == PSU_FAULT_OVERCURRENT && trip == PSU_FAULT_OC_LOW))) {
+        fault_enter(trip);
+        return;
+    }
+    if (s_state == PSU_STATE_ON && retry_used && now - s_state_ms >= 30000) {
+        retry_used = false;
+        if (!booting && !remember(MEMORY_ON)) outputs_stop();
+    }
+    // A concurrent non-input fault must invalidate the saved ON state even if AC retry is disabled.
+    if (s_fault == PSU_FAULT_AC_LOST && memory == MEMORY_ON && d->online && d->status_valid &&
+        d->status_word != 0xffff && (d->status_word & 0xd735u)) {
+        fault_enter(PSU_FAULT_INTERLOCK);
+        return;
+    }
+    if (recovery < 0) return;
+    deck_settings_t cfg = deck_get();
+    if (cancel || !cfg.ac_recover || s_state != PSU_STATE_FAULT || s_fault != PSU_FAULT_AC_LOST ||
+        psu_maintenance() || (atomic_load(&s_requests) & (REQ_OFF | REQ_CLEAR))) {
+        cancel_recovery();
+        return;
+    }
+    if (!psu_ctrl_ac_ok() || !s_ac_stable) {
+        recovery = 0;
+        return;
+    }
+    // Require a new sample after AC returned. Never queue a restart indefinitely on a stalled bus.
+    if (now - s_ac_changed_ms > 90000) {
+        cancel_recovery();
+        return;
+    }
+    if (!psu_auto_ready(d) || (int32_t)(d->sampled_ms - s_ac_changed_ms) < 0) {
+        recovery = 0;
+        return;
+    }
+    if (!recovery) clean_since = now;
+    uint32_t delay = (uint32_t)cfg.ac_delay * 1000, elapsed = now - clean_since;
+    if (elapsed < delay) {
+        recovery = (int)((delay - elapsed + 999) / 1000);
+        return;
+    }
+    recovery = -1;
+    // Keep the durable interlock through the entire retry, including a reset while starting.
+    if (!remember(MEMORY_LOCK)) return;
+    if (!psu_auto_ready(d)) {
+        fault_enter(PSU_FAULT_INTERLOCK);
+        return;
+    }
+    retry_used = true;
+    s_state = PSU_STATE_OFF;
+    s_fault = PSU_FAULT_NONE;
+    s_alert = false;
+    if (!psu_ctrl_request_on() && s_state != PSU_STATE_FAULT) fault_enter(PSU_FAULT_INTERLOCK);
 }
 
 bool psu_ctrl_alert(void)
