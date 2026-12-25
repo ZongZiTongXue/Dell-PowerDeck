@@ -247,9 +247,9 @@ fields('profileFields', [
   ['auto_power_on', '上电自动启动', 'check'],
 ]);
 fields('wifi', [
-  ['wifi_enabled', '连接路由器（STA）', 'check'],
-  ['ap_enabled', '设备热点（192.168.4.1）', 'check'],
-  ['sta_ssid', 'Wi-Fi 名称', 'text'],
+  ['boot_network', '开机联网方式', [[1, '仅设备热点'], [2, '仅连路由器'], [3, '热点 + 路由器'], [0, '关闭 Wi-Fi']]],
+  ['tx_dbm', 'Wi-Fi 发射上限', [[20, '20 dBm · 最强'], [18, '18 dBm'], [14, '14 dBm · 均衡'], [11, '11 dBm'], [5, '5 dBm · 近距']]],
+  ['sta_ssid', '路由器 Wi-Fi 名称', 'text'],
   ['ap_ssid', '热点名称', 'text'],
   ['sta_pass', 'Wi-Fi 新密码', 'password', 'maxlength="63"'],
   ['ap_pass', '热点新密码', 'password', 'minlength="8" maxlength="63"'],
@@ -264,6 +264,7 @@ fields('wifi', [
       [0, '不加后缀'],
     ],
   ],
+  ['standby_eco', '待机节能', 'check'],
 ]);
 const calLabels = {
   vout: 'D495 输出 V',
@@ -337,7 +338,7 @@ let d = {},
   trendLoaded = false,
   energyUnit = 'Wh';
 const sampleData = {
-  fw: '2.2.4',
+  fw: '2.3.0',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',
@@ -350,7 +351,7 @@ const sampleData = {
   chip_count: 13266,
   clock_ready: true,
   device_id: 'B48284A120EA',
-  ap_name: 'Dell-PowerDeck_A120EA',
+  ap_name: 'Dell-PowerDeck_20EA',
   dell_volts: 12.603,
   fan_config: 128,
   fan_mode: 'percent',
@@ -369,6 +370,10 @@ const sampleData = {
   sta_ip: '192.168.31.158',
   ap_ip: '192.168.4.1',
   ap_tx_dbm: 20,
+  tx_dbm: 20,
+  sta_rssi: -51,
+  cpu_min_mhz: 160,
+  cpu_max_mhz: 160,
   sta_connected: true,
   vin: 229.6,
   iin: 1.42,
@@ -432,7 +437,7 @@ const mock = {
     address: 88,
     profile: 1,
   },
-  settings: { ap_enabled: true, ap_ssid: 'Dell-PowerDeck', brightness: 85 },
+  settings: { ap_enabled: true, ap_ssid: 'Dell-PowerDeck', brightness: 85, wifi_enabled: true, sta_ssid: 'Studio Wi-Fi', standby_eco: true, tx_dbm: 20 },
   cal: Object.fromEntries(Object.keys(calLabels).map((k) => [k, k === 'vout' ? 0.383 : 0])),
   tasks: { period: [], condition: [] },
 };
@@ -537,6 +542,9 @@ function simulate(path, body, del) {
     sampleData.style = mock.deck.style;
     return { ok: true };
   }
+  const eco = mock.settings.standby_eco && sampleData.state === 'OFF' && !sampleData.alarm_code;
+  sampleData.cpu_min_mhz = eco ? 40 : 160;
+  sampleData.cpu_max_mhz = eco ? 80 : 160;
   sampleData.time = Date.now() / 1000;
   sampleData.uptime = 26532 + Math.floor(performance.now() / 1000);
   sampleData.chip_temp_seq = 1 + Math.floor(performance.now() / 2000);
@@ -884,11 +892,18 @@ function render() {
   all('#pageOrder [data-page]').forEach((e) =>
     e.classList.toggle('selected', Number(e.dataset.page) === d.current_page),
   );
+  const cpu = d.cpu_max_mhz ? (d.cpu_min_mhz === d.cpu_max_mhz ? '' : d.cpu_min_mhz + '–') + d.cpu_max_mhz + ' MHz' : '—';
+  const signal = d.sta_connected ? fmt(d.sta_rssi, 0, ' dBm') : '未连接';
+  put('cpuRange', cpu);
+  put('txLimit', fmt(d.tx_dbm, 1, ' dBm'));
+  put('staSignal', signal);
   rows('runtime', [
     ['运行时长', (d.uptime >= 86400 ? Math.floor(d.uptime / 86400) + ' 天 ' : '') + span(d.uptime % 86400)],
     ['可用内存', fmt(d.free_heap / 1024, 1, ' KiB')],
     ['运行分区', d.slot],
-    ['热点发射上限', d.ap_ip ? fmt(d.ap_tx_dbm, 2, ' dBm') : '热点未开启'],
+    ['CPU 调频范围', cpu],
+    ['无线发射上限', fmt(d.tx_dbm, 2, ' dBm')],
+    ['路由器信号', signal],
     ['OLED', d.oled ? '已初始化' : '未检测到'],
     ['PMBus', d.pmbus_online ? '在线' : '离线', d.pmbus_online],
   ]);
@@ -912,7 +927,7 @@ function render() {
   ]);
   put(
     'netInfo',
-    `热点 ${d.ap_name || ''} ${d.ap_ip || '未开启'}　路由器 ${d.sta_ip || '未连接'}${net.ap_enabled && !net.ap_pass_set ? '。当前配置为开放热点，建议设置密码。' : ''}`,
+    `${d.temporary_ap ? '临时热点' : '热点'} ${d.ap_name || ''} ${d.ap_ip || '未开启'}　路由器 ${d.sta_ip || '未连接'}${d.ap_ip && !net.ap_pass_set ? '。当前配置为开放热点，建议设置密码。' : ''}`,
   );
   $('reboot').disabled = d.state !== 'OFF';
   $('install').disabled = d.state !== 'OFF' || !$('file').files.length || updating || demo;
@@ -1112,7 +1127,7 @@ async function loadSettings() {
   net = settings;
   fill('appearance', { ...net, ...cfg });
   fill('advanced', { ...net, ...cfg });
-  fill('network', { ...net, suffix_len: cfg.suffix_len ?? 4 });
+  fillNetwork();
   loadCalibration({ ...cal, linear_offset: cfg.linear_offset, temp3_offset: cfg.temp3_offset });
   pageSettings(cfg.pages);
   securityState();
@@ -1166,6 +1181,8 @@ async function refresh() {
   } catch (e) {
     if (updating) return;
     put('chipResult', '连接中断，等待设备自动重连');
+    for (const id of ['cpuRange', 'txLimit', 'staSignal']) put(id, '—');
+    put('netInfo', '连接中断，等待设备重新连接');
     put('sensorState', '已断开');
     put('chipNow', '—');
     put('link', '连接中断');
@@ -1265,35 +1282,32 @@ submit('advanced', async () => {
   );
   net.auto_power_on = auto_power_on;
 });
+function fillNetwork() {
+  const mode = (net.ap_enabled ? 1 : 0) + (net.wifi_enabled && net.sta_ssid ? 2 : 0);
+  fill('network', { ...net, boot_network: mode, suffix_len: cfg.suffix_len ?? 4 });
+  renderNetworkName();
+}
 submit('network', async () => {
-  let obj = values('network');
-  for (let k of ['sta', 'ap']) {
-    if (!obj[k + '_pass']) delete obj[k + '_pass'];
+  const obj = values('network');
+  obj.ap_enabled = !!(obj.boot_network & 1);
+  obj.wifi_enabled = !!(obj.boot_network & 2);
+  delete obj.boot_network;
+  if (obj.wifi_enabled && !obj.sta_ssid) throw Error('请扫描或填写要自动连接的路由器名称。');
+  if (!obj.ap_ssid) throw Error('请保留热点名称，以便使用临时热点。');
+  for (const k of ['sta', 'ap']) if (!obj[k + '_pass']) delete obj[k + '_pass'];
+  if (!obj.ap_enabled) {
+    const warning = obj.wifi_enabled ? '重启后请通过路由器分配的 IP 访问。' : '重启后网页、OTA 和联网定时将不可用。';
+    if (!(await dialog('关闭开机热点？', warning + '如需恢复，看到 Loading 后短按 BOOT，临时热点仅本次开启。', '确认保存', true, 'danger'))) return;
+    if (!obj.wifi_enabled) obj.confirm_offline = true;
   }
-  if (
-    (!obj.ap_enabled || obj.ap_pass === '') &&
-    !(await dialog(
-      '确认网络更改？',
-      obj.ap_enabled
-        ? '开放热点允许周围设备控制电源。'
-        : '关闭热点后只能通过路由器访问。请确保连接信息正确。',
-      '保存',
-      true,
-    ))
-  )
-    return;
-  await post('settings', obj, '已保存，重启后生效');
+  await post('settings', obj, '已保存，联网方式和发射上限重启生效');
   $('network').reset();
-  net = await api('settings');
   cfg.suffix_len = obj.suffix_len;
-  fill('network', { ...net, suffix_len: obj.suffix_len });
-  for (let k of ['sta', 'ap'])
-    $('network').elements[k + '_pass'].placeholder = net[k + '_pass_set'] ? '已保存 · 留空不变' : '未设置';
+  await reloadNetworkSettings();
 });
 async function reloadNetworkSettings() {
   net = await api('settings');
-  fill('network', { ...net, suffix_len: cfg.suffix_len ?? 4 });
-  renderNetworkName();
+  fillNetwork();
   for (const k of ['sta', 'ap'])
     $('network').elements[k + '_pass'].placeholder = net[k + '_pass_set'] ? '已保存 · 留空不变' : '未设置';
 }
@@ -1301,8 +1315,8 @@ async function clearNetworkPassword(kind) {
   const isAp = kind === 'ap';
   const title = isAp ? '设为开放热点？' : '清空路由器密码？';
   const text = isAp
-    ? '设备热点密码会被清除，重启后任何连接到 192.168.4.1 的设备都可以打开后台。'
-    : '保存后控制板将删除已保存的路由器密码，STA 会等待新的网络设置。';
+    ? '设备热点密码会被清除，重启后连接到热点的设备都能访问后台入口。'
+    : '保存后将删除路由器密码。如果原网络需要密码，重启后可能无法连接。';
   if (!(await dialog(title, text, isAp ? '设为开放' : '清空密码', true, isAp ? 'danger' : ''))) return;
   await post('settings', { [kind + '_pass']: '' }, isAp ? '设备热点已设为开放' : '路由器密码已清空');
   await reloadNetworkSettings();
@@ -1736,10 +1750,16 @@ function renderNetworkName() {
     n = +fields.suffix_len.value;
   const suffix = n && d.device_id ? '_' + d.device_id.slice(-n) : '';
   const next = fields.ap_ssid.value + suffix;
-  put(
-    'namePreview',
-    `重启后热点名称 ${next} · ${new TextEncoder().encode(next).length}/32 字节 · 设备热点开关控制 192.168.4.1`,
-  );
+  const mode = +fields.boot_network.value;
+  const hints = [
+    '离线运行，网页、OTA 和联网定时停用。',
+    '开机仅开热点，访问 192.168.4.1。不会连接路由器，联网定时停用。',
+    '开机自动连接路由器，关闭常驻热点。连接成功后在 OLED 网络页查看 IP。',
+    '开机开启热点并自动连接路由器，保留两种访问方式。',
+  ];
+  const rescue = mode & 1 ? '' : '看到 Loading 后短按 BOOT 可临时开启热点，沿用原热点密码。';
+  put('modeHint', hints[mode] + rescue + (fields.standby_eco.checked ? ' 待机时 CPU 动态降频至 40–80 MHz。' : ' CPU 保持 160 MHz。'));
+  put('namePreview', (mode & 1 ? '开机热点 ' : '临时热点 ') + next + ' · ' + new TextEncoder().encode(next).length + '/32 字节');
 }
 $('network').oninput = renderNetworkName;
 $('network').onchange = renderNetworkName;
@@ -1775,7 +1795,9 @@ $('ssidList').onchange = () => {
   const el = $('network').elements;
   if (!$('ssidList').value) return;
   el.sta_ssid.value = $('ssidList').value;
-  el.wifi_enabled.checked = true;
+  el.boot_network.value = String(+el.boot_network.value | 2);
+  el.boot_network.syncChoice?.();
+  renderNetworkName();
   el.sta_pass.value = '';
   el.sta_pass.focus();
 };

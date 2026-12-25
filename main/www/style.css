@@ -1398,6 +1398,25 @@ label {
   grid-column: 1/-1;
   margin: 0;
 }
+.radioStats {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  color: var(--muted);
+  background: var(--bg);
+  border-radius: 12px;
+  padding: 12px 4px;
+  margin-top: 16px;
+  text-align: center;
+  font-size: 12px;
+}
+.radioStats span + span { border-left: 1px solid var(--edge); }
+.radioStats b { display: block; color: var(--ink); font-size: 14px; margin-top: 4px; }
+#network { gap: 12px; }
+#network > p { margin: 0; }
+#network .modeHint { background: var(--pale); color: var(--ink); padding: 10px 12px; border-radius: 9px; }
+#network .choice { white-space: normal; text-align: left; }
+#network .choice:after { flex-shrink: 0; }
+@media (max-width: 480px) { .radioStats b { font-size: 12px; } }
 #lightValue {
   color: var(--blue);
 }

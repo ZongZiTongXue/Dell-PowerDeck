@@ -29,7 +29,7 @@ static void set_defaults(app_settings_t *c)
     memset(c, 0, sizeof(*c));
     c->magic = SETTINGS_MAGIC;
     c->version = SETTINGS_VERSION;
-    c->wifi_enabled = true; /* station enable flag; needs SSID to connect */
+    c->wifi_enabled = false; /* first boot: AP only */
     c->sta_ssid[0] = '\0';
     c->sta_pass[0] = '\0';
     c->ap_enabled = true;
@@ -163,9 +163,18 @@ static portMUX_TYPE s_deck_mux = portMUX_INITIALIZER_UNLOCKED;
 _Static_assert(offsetof(deck_settings_t, saver_s) == 28 && offsetof(deck_settings_t, temp3_offset) == 20,
                "deck NVS layout");
 
+_Static_assert(sizeof(deck_settings_t) == 36 && offsetof(deck_settings_t, radio_tag) == 33,
+               "radio settings must only reuse trailing padding");
+enum { RADIO_TAG = 0xA7 };
+bool radio_power_valid(int dbm)
+{
+    return dbm == 5 || dbm == 11 || dbm == 14 || dbm == 18 || dbm == 20;
+}
+
 bool deck_valid(const deck_settings_t *v)
 {
-    return v->max_minutes <= 10080 && v->saver_mode <= 2 &&
+    return v->radio_tag == RADIO_TAG && radio_power_valid(v->tx_dbm) && v->standby_eco <= 1 &&
+           v->max_minutes <= 10080 && v->saver_mode <= 2 &&
            (v->saver_s == 0 || (v->saver_s >= 10 && v->saver_s <= 3600)) &&
            (v->suffix_len == 0 || v->suffix_len == 3 || v->suffix_len == 4 || v->suffix_len == 6 ||
             v->suffix_len == 12) &&
@@ -203,6 +212,12 @@ void deck_load(bool legacy)
                 s_deck.triple_click = KEY_STYLE;
                 s_deck.suffix_len = default_suffix();
             }
+            if (upgrade || s_deck.radio_tag != RADIO_TAG || !radio_power_valid(s_deck.tx_dbm) ||
+                s_deck.standby_eco > 1) {
+                s_deck.radio_tag = RADIO_TAG;
+                s_deck.tx_dbm = 20;
+                s_deck.standby_eco = 1;
+            }
             if (deck_valid(&s_deck)) {
                 if (upgrade && !deck_save(&s_deck)) ESP_LOGE(TAG, "Could not persist key migration");
                 return;
@@ -211,6 +226,9 @@ void deck_load(bool legacy)
     }
     deck_settings_t initial = {
         .version = 2,
+        .radio_tag = RADIO_TAG,
+        .tx_dbm = 20,
+        .standby_eco = 1,
         .click = KEY_NEXT,
         .double_click = KEY_PREV,
         .triple_click = KEY_STYLE,

@@ -11,6 +11,7 @@
 #include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_pm.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "nvs_flash.h"
@@ -152,10 +153,10 @@ static void led_update(uint32_t now)
 
 static void run_controller(deck_settings_t cfg);
 
-static bool run_startup(deck_settings_t cfg)
+static bool run_startup(deck_settings_t cfg, bool *temporary_ap)
 {
     startup_t boot = {.start = now_ms()};
-    screen_t s = {.cfg = cfg};
+    screen_t s = {.cfg = cfg, .ap_disabled = !settings_get()->ap_enabled};
     uint32_t frame = 0;
     while (true) {
         psu_ctrl_tick();
@@ -163,6 +164,7 @@ static bool run_startup(deck_settings_t cfg)
         system_info_tick(now);
         bool pressed = gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL;
         boot_phase_t phase = startup_step(&boot, now, pressed, cfg.self_test);
+        s.ap_requested = *temporary_ap = s.ap_disabled && boot.ap_requested;
         if (phase == BOOT_DONE) return !boot.cancelled && psu_ctrl_state() == PSU_STATE_OFF;
         if (phase == BOOT_SAVED && !settings_factory_reset()) phase = BOOT_FAILED;
         if (phase != s.boot || now - frame >= 60) {
@@ -227,12 +229,15 @@ void app_main(void)
     ui_start(s_bus);
     deck_settings_t cfg = deck_get();
     system_info_init();
-    bool allow_start = run_startup(cfg);
+    bool temporary_ap = false;
+    bool allow_start = run_startup(cfg, &temporary_ap);
     s_button.blocked = true; // Require a stable release before accepting any operating gesture.
     s_button.changed = now_ms();
     if (pmbus_start() != ESP_OK) ESP_LOGE(TAG, "PMBus task unavailable");
-    wifi_mgr_start();
-    if (settings_get()->wifi_enabled || settings_get()->ap_enabled) web_start();
+    wifi_mgr_start(temporary_ap);
+    wifi_status_t network;
+    wifi_mgr_get_status(&network);
+    if (network.started) web_start();
     if (allow_start && settings_get()->auto_power_on) psu_ctrl_post_on();
     run_controller(cfg);
 }
@@ -291,6 +296,18 @@ static void key_action(screen_t *s, int action, uint32_t now, uint32_t *since)
     select_page(s, page, now, since);
 }
 
+// Change policy only on transitions. No automatic sleep: keep the control loop and USB active.
+static void update_cpu_policy(bool standby)
+{
+    static int previous = -1;
+    if (previous == (int)standby) return;
+    previous = standby;
+    esp_pm_config_t config = {.min_freq_mhz = standby ? 40 : 160,
+                              .max_freq_mhz = standby ? 80 : 160,
+                              .light_sleep_enable = false};
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_pm_configure(&config));
+}
+
 static void run_controller(deck_settings_t cfg)
 {
     screen_t s = {.cfg = cfg, .page = cfg.start_page};
@@ -337,6 +354,8 @@ static void run_controller(deck_settings_t cfg)
             activity = now;
         }
         uint32_t alarm = alarm_code(&s.pm, psu_ctrl_fault(), psu_ctrl_alert());
+        bool standby = cfg.standby_eco && s.state == PSU_STATE_OFF && !alarm && !s.updating;
+        update_cpu_policy(standby);
         bool alarm_changed = s.alarm != alarm;
         if (alarm_changed) {
             // A pending tap from the normal page must not acknowledge a new fault.
@@ -396,17 +415,22 @@ static void run_controller(deck_settings_t cfg)
             now - since >= cfg.cycle_s * 1000u)
             select_page(&s, screen_step(&s, 1), now, &since);
         sched_tick(now, &s.pm, s.state == PSU_STATE_ON);
-        if (alarm_changed || now - last_frame >= 100) {
+        // Slow down rendering only after inactivity. Button feedback and alerts stay responsive.
+        uint32_t frame_ms = standby && now - activity > 5000 && !s_button.down && !ev && jump < 0
+                                ? (s.saver ? 500 : 200) : 100;
+        if (alarm_changed || now - last_frame >= frame_ms) {
             last_frame = now;
             system_info_tick(now);
             s.sys = system_info_get();
             s.elapsed = now - since;
             s.ac_ok = psu_ctrl_ac_ok();
             s.pwr_ok = psu_ctrl_pwr_ok();
-            wifi_status_t wifi;
-            wifi_mgr_get_status(&wifi);
-            strlcpy(s.sta_ip, wifi.sta_ip, sizeof s.sta_ip);
-            strlcpy(s.ap_ip, wifi.ap_ip, sizeof s.ap_ip);
+            if (s.page == PAGE_NET && !s.saver) {
+                wifi_status_t wifi;
+                wifi_mgr_get_status(&wifi);
+                strlcpy(s.sta_ip, wifi.sta_ip, sizeof s.sta_ip);
+                strlcpy(s.ap_ip, wifi.ap_ip, sizeof s.ap_ip);
+            }
             ui_current(s.page);
             if (level != prev_brightness) {
                 activity = now;

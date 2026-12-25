@@ -443,24 +443,25 @@
             </article>
             <article class="panel">
               <div class="row spread">
-                <h2>网络连接</h2>
+                <h2>网络与待机</h2>
                 <button id="scan">扫描 Wi-Fi</button>
               </div>
+              <div class="radioStats">
+                <span>CPU 策略<b id="cpuRange">—</b></span>
+                <span>发射上限<b id="txLimit">—</b></span>
+                <span>路由器信号<b id="staSignal">—</b></span>
+              </div>
+              <p id="netInfo"></p>
               <label id="networkList" hidden>附近的网络<select id="ssidList"></select></label>
               <form id="network">
                 <div class="fields" id="wifi"></div>
-                <div>
-                  <p id="netInfo"></p>
-                  <p id="namePreview"></p>
-                </div>
-                <p>
-                  密码留空保留现值。设备热点开关决定是否提供 192.168.4.1 配网入口。名称默认追加 MAC 后 4 位。
-                  “设为开放热点”只会清除设备热点密码，STA 和 AP 密码都用右侧按钮单独清空。修改后重启生效。
-                </p>
+                <p id="modeHint" class="modeHint"></p>
+                <p id="namePreview"></p>
+                <p>密码留空保留原值。待机节能保存后生效，网络和功率重启后生效。发射上限越低，覆盖范围可能越小。</p>
                 <div class="row end networkActions">
                   <button type="button" id="forgetSta">清空路由器密码</button>
                   <button type="button" id="openAp" class="danger">设为开放热点</button>
-                  <button>保存网络</button>
+                  <button class="primary">保存网络与待机</button>
                 </div>
               </form>
             </article>

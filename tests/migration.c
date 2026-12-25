@@ -72,6 +72,25 @@ int main(void)
     settings_init();
     assert(deck_get().profile == PROFILE_AUTO && !deck_get().self_test);
     assert(!strcmp(settings_get()->ap_ssid, "Dell-PowerDeck"));
+    assert(settings_get()->ap_enabled && !settings_get()->wifi_enabled);
+    assert(deck_get().tx_dbm == 20 && deck_get().standby_eco);
+    deck_settings_t radio = deck_get();
+    radio.style = STYLE_METER;
+    memset(&radio.radio_tag, 0xff, 3); // arbitrary pre-v2.3 padding must not invalidate user settings
+    nvs_set_blob(1, "deck", &radio, sizeof radio);
+    settings_init();
+    radio = deck_get();
+    assert(radio.style == STYLE_METER && radio.tx_dbm == 20 && radio.standby_eco);
+    radio.tx_dbm = 9;
+    assert(!deck_save(&radio));
+    radio.tx_dbm = 14;
+    radio.standby_eco = 0;
+    assert(deck_save(&radio));
+    settings_get()->ap_enabled = false;
+    assert(settings_save());
+    settings_init();
+    assert(!settings_get()->ap_enabled && !settings_get()->wifi_enabled);
+    assert(deck_get().tx_dbm == 14 && !deck_get().standby_eco);
     page_order_t pages = page_order_get();
     assert(pages.ids[1] == PAGE_OUTPUT);
     pages.ids[1] = PAGE_INPUT;

@@ -128,8 +128,10 @@ typedef struct {
     float temp3_offset, linear_offset;
     uint16_t saver_s, max_minutes;
     uint8_t saver_mode;
+    uint8_t radio_tag, tx_dbm, standby_eco; // previously tail padding in the 36-byte v2 blob
 } deck_settings_t;
 
+bool radio_power_valid(int dbm);
 deck_settings_t deck_get(void);
 bool deck_save(const deck_settings_t *next);
 bool deck_valid(const deck_settings_t *v);

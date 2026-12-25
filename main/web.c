@@ -14,6 +14,7 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -282,7 +283,16 @@ static esp_err_t api_status(httpd_req_t *req)
     wifi_status_t ws;
     wifi_mgr_get_status(&ws);
     cJSON_AddBoolToObject(r, "wifi_started", ws.started);
-    add_sample(r, "ap_tx_dbm", wifi_mgr_ap_limit_dbm());
+    float tx = wifi_mgr_tx_limit_dbm();
+    add_sample(r, "ap_tx_dbm", *ws.ap_ip ? tx : NAN);
+    add_sample(r, "tx_dbm", tx);
+    add_sample(r, "sta_rssi", wifi_mgr_rssi());
+    cJSON_AddBoolToObject(r, "temporary_ap", ws.temporary_ap);
+    esp_pm_config_t pm;
+    if (esp_pm_get_configuration(&pm) == ESP_OK) {
+        add_sample(r, "cpu_min_mhz", pm.min_freq_mhz);
+        add_sample(r, "cpu_max_mhz", pm.max_freq_mhz);
+    }
     cJSON_AddBoolToObject(r, "sta_connected", ws.sta_connected);
     cJSON_AddBoolToObject(r, "clock_ready", wifi_mgr_clock_ready());
     cJSON_AddStringToObject(r, "ap_name", wifi_mgr_ssid());
@@ -371,6 +381,9 @@ static esp_err_t api_settings_get(httpd_req_t *req)
     app_settings_t *c = &view;
     cJSON *r = cJSON_CreateObject();
     cJSON_AddBoolToObject(r, "password_set", access_enabled());
+    deck_settings_t deck = deck_get();
+    cJSON_AddNumberToObject(r, "tx_dbm", deck.tx_dbm);
+    cJSON_AddBoolToObject(r, "standby_eco", deck.standby_eco);
     cJSON_AddBoolToObject(r, "wifi_enabled", c->wifi_enabled);
     cJSON_AddStringToObject(r, "sta_ssid", c->sta_ssid);
     cJSON_AddStringToObject(r, "sta_pass_set", c->sta_pass[0] ? "yes" : "");
@@ -400,6 +413,16 @@ static esp_err_t api_settings_post(httpd_req_t *req)
         cJSON_Delete(j);
         return send_err(req, "无效的热点后缀");
     }
+    cJSON *tx = cJSON_GetObjectItem(j, "tx_dbm");
+    cJSON *eco = cJSON_GetObjectItem(j, "standby_eco");
+    if ((tx && (!cJSON_IsNumber(tx) || tx->valuedouble != tx->valueint || !radio_power_valid(tx->valueint))) ||
+        (eco && !cJSON_IsBool(eco))) {
+        settings_unlock();
+        cJSON_Delete(j);
+        return send_err(req, "无效的发射功率或节能设置");
+    }
+    if (tx) next_deck.tx_dbm = tx->valueint;
+    if (eco) next_deck.standby_eco = cJSON_IsTrue(eco);
     next_deck.suffix_len = (uint8_t)suffix;
     app_settings_t next = *settings_get();
     app_settings_t *c = &next;
@@ -421,21 +444,25 @@ static esp_err_t api_settings_post(httpd_req_t *req)
         c->brightness = (uint8_t)b;
     }
     if ((v = cJSON_GetObjectItem(j, "auto_power_on")) && cJSON_IsBool(v)) c->auto_power_on = cJSON_IsTrue(v);
-    if ((!c->ap_enabled && (!c->wifi_enabled || !*c->sta_ssid)) || (c->ap_enabled && !*c->ap_ssid) ||
+    bool entering_offline = !c->ap_enabled && !c->wifi_enabled &&
+                            (settings_get()->ap_enabled || settings_get()->wifi_enabled);
+    if ((entering_offline && !cJSON_IsTrue(cJSON_GetObjectItem(j, "confirm_offline"))) ||
+        (!c->ap_enabled && c->wifi_enabled && !*c->sta_ssid) || !*c->ap_ssid ||
         (*c->ap_pass && (strlen(c->ap_pass) < 8 || strlen(c->ap_pass) > 63)) ||
         strlen(c->ap_ssid) + (suffix ? suffix + 1 : 0) > 32 || strlen(jstr(j, "ap_ssid", "")) > 32 ||
         strlen(jstr(j, "sta_ssid", "")) > 32 || strlen(jstr(j, "sta_pass", "")) > 63) {
         settings_unlock();
         cJSON_Delete(j);
-        return send_err(req, "请检查热点名称、密码，并保留至少一种连接方式");
+        return send_err(req, "请检查热点名称、路由器名称、密码或离线确认");
     }
     app_settings_t original = *settings_get();
     *settings_get() = next;
-    bool changed_suffix = next_deck.suffix_len != old_deck.suffix_len;
-    bool saved = (!changed_suffix || deck_save(&next_deck)) && settings_save();
+    bool changed_radio = next_deck.suffix_len != old_deck.suffix_len || next_deck.tx_dbm != old_deck.tx_dbm ||
+                         next_deck.standby_eco != old_deck.standby_eco;
+    bool saved = (!changed_radio || deck_save(&next_deck)) && settings_save();
     if (!saved) {
         *settings_get() = original;
-        if (changed_suffix) deck_save(&old_deck);
+        if (changed_radio) deck_save(&old_deck);
     }
     settings_unlock();
     cJSON_Delete(j);

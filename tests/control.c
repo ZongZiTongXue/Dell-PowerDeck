@@ -139,7 +139,13 @@ int main(void)
     startup_t b = {.start = ms};
     assert(startup_step(&b, ms, false, false) == BOOT_LOADING);
     advance(3500);
-    assert(startup_step(&b, ms, false, false) == BOOT_DONE);
+    assert(startup_step(&b, ms, false, false) == BOOT_DONE && !b.ap_requested);
+    b = (startup_t){.start = ms};
+    assert(startup_step(&b, ms, true, false) == BOOT_RESET);
+    advance(150);
+    assert(startup_step(&b, ms, false, false) == BOOT_LOADING && b.ap_requested && b.cancelled);
+    advance(3500);
+    assert(startup_step(&b, ms, false, false) == BOOT_DONE && b.ap_requested && !b.reset);
     off();
     b = (startup_t){.start = ms};
     assert(startup_step(&b, ms, false, true) == BOOT_WAIT);
@@ -179,7 +185,7 @@ int main(void)
     b = (startup_t){.start = ms};
     startup_step(&b, ms, true, true);
     advance(4999);
-    assert(startup_step(&b, ms, false, true) == BOOT_DONE && b.cancelled);
+    assert(startup_step(&b, ms, false, true) == BOOT_DONE && b.cancelled && !b.ap_requested);
     off();
     assert(psu_maintenance_begin());
     assert(!psu_ctrl_request_on());

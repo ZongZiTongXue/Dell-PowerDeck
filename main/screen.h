@@ -10,7 +10,7 @@ typedef struct {
     deck_settings_t cfg;
     page_order_t order;
     psu_state_t state;
-    bool ac_ok, pwr_ok, popup, updating;
+    bool ac_ok, pwr_ok, popup, updating, ap_disabled, ap_requested;
     uint8_t page, hold, progress;
     boot_phase_t boot;
     uint8_t saver;

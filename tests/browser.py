@@ -38,6 +38,23 @@ with sync_playwright() as pw:
     page.locator('[aria-label="上移输出"]').click();page.wait_for_function('mock.deck.pages[0]===7')
     page.locator('#resetOrder').click();page.wait_for_function('mock.deck.pages[0]===0')
     page.locator('nav [data-go=settings]').click();page.locator('#scan').click();page.locator('#choices [role=option]').filter(has_text='Studio').click();assert page.locator('[name=sta_ssid]').input_value()=='Studio Wi-Fi'
+    def choose_network(key,label):
+        page.locator(f'[name={key}] + .choice').click()
+        page.locator('#choices [role=option]').filter(has_text=label).click()
+    save_network=page.locator('#network button.primary')
+    assert page.locator('#staSignal').text_content()=='-51 dBm'
+    choose_network('boot_network','关闭 Wi-Fi')
+    assert 'BOOT' in page.locator('#modeHint').text_content()
+    save_network.click();page.locator('#dismiss').click();page.wait_for_selector('#modal',state='hidden')
+    assert page.evaluate('mock.settings.ap_enabled && mock.settings.wifi_enabled')
+    choose_network('tx_dbm','14 dBm');page.locator('[name=standby_eco]').uncheck()
+    save_network.click();page.locator('#confirm').click()
+    page.wait_for_function('!mock.settings.wifi_enabled && !mock.settings.ap_enabled && mock.settings.confirm_offline')
+    assert page.evaluate('!mock.settings.standby_eco && mock.settings.tx_dbm===14')
+    for label,mask in [('仅连路由器',2),('仅设备热点',1),('热点 + 路由器',3)]:
+        choose_network('boot_network',label);save_network.click()
+        if mask==2:page.locator('#confirm').click()
+        page.wait_for_function('m=>+mock.settings.ap_enabled+2*mock.settings.wifi_enabled===m',arg=mask)
     assert page.locator('#source-vout').text_content()=='12.603' and page.locator('#adjust-vout').text_content()=='12.220'
     page.locator('#calFields [name=vout]').fill('0.12');assert page.locator('#adjust-vout').text_content()=='12.723'
     page.locator('#resetCal').click();assert page.locator('#adjust-vout').text_content()=='12.220'

@@ -6,14 +6,14 @@
 
 typedef struct {
     bool started;
-    bool sta_connected;
+    bool sta_connected, temporary_ap;
     char sta_ip[16];
     char ap_ip[16];
 } wifi_status_t;
 
 /* Brings up WiFi AP and/or STA according to the saved settings and hooks
  * SNTP after the station gets an IP.  Settings changes need a reboot. */
-void wifi_mgr_start(void);
+void wifi_mgr_start(bool temporary_ap);
 bool wifi_mgr_clock_ready(void);
 const char *wifi_mgr_ssid(void);
 const char *wifi_mgr_id(void);
@@ -25,5 +25,6 @@ typedef struct {
 } wifi_choice_t;
 // Returns -1 on error, -2 while scanning, or the number of available choices.
 int wifi_mgr_scan(bool start, wifi_choice_t *choices);
-float wifi_mgr_ap_limit_dbm(void);
+float wifi_mgr_tx_limit_dbm(void);
+float wifi_mgr_rssi(void);
 void wifi_mgr_get_status(wifi_status_t *out);

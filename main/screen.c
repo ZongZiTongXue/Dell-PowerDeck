@@ -463,7 +463,7 @@ static void details(u8g2_t *g, const screen_t *s)
         pair(g, s, 2, "序列号", d->mfr_serial);
         break;
     case PAGE_NET:
-        pair(g, s, 0, "热点", s->ssid);
+        pair(g, s, 0, "热点", *s->ssid ? s->ssid : "关闭");
         pair(g, s, 1, "AP", s->ap_ip);
         pair(g, s, 2, "STA", s->sta_ip);
         break;
@@ -531,6 +531,8 @@ static void loading(u8g2_t *g, const screen_t *s)
                        : s->boot == BOOT_RELEASE ? "清除全部设置"
                        : s->boot == BOOT_FAILED  ? "请检查存储"
                        : reset                   ? "请稍候"
+                       : s->ap_requested         ? "本次开启热点"
+                       : s->ap_disabled          ? "短按开启临时热点"
                                                  : "长按 BOOT 5秒重置";
     line(g, s, 0, 128, 60, hint, 1);
 }

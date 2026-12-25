@@ -24,6 +24,8 @@ boot_phase_t startup_step(startup_t *b, uint32_t now, bool pressed, bool test)
         b->progress = (now - b->pressed) * 100 / FACTORY_HOLD_MS;
         return BOOT_RESET;
     }
+    // A short tap during Loading can restore access without erasing credentials.
+    if (b->key && now - b->pressed >= 50 && now - b->pressed < 800) b->ap_requested = true;
     b->key = false;
     uint32_t age = now - b->start;
     b->progress = age >= START_SCREEN_MS ? 100 : age * 100 / START_SCREEN_MS;
