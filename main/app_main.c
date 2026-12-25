@@ -231,6 +231,7 @@ void app_main(void)
     system_info_init();
     bool temporary_ap = false;
     bool allow_start = run_startup(cfg, &temporary_ap);
+    psu_finish_startup();
     s_button.blocked = true; // Require a stable release before accepting any operating gesture.
     s_button.changed = now_ms();
     if (pmbus_start() != ESP_OK) ESP_LOGE(TAG, "PMBus task unavailable");
@@ -280,6 +281,9 @@ static void key_action(screen_t *s, int action, uint32_t now, uint32_t *since)
         break;
     case KEY_ABOUT:
         page = PAGE_ABOUT;
+        break;
+    case KEY_SESSION:
+        page = PAGE_SESSION;
         break;
     case KEY_VOLTAGE:
         page = PAGE_VOLTAGE;
@@ -422,6 +426,8 @@ static void run_controller(deck_settings_t cfg)
             last_frame = now;
             system_info_tick(now);
             s.sys = system_info_get();
+            s.output_seconds = psu_output_seconds();
+            s.limit_seconds = psu_limit_seconds();
             s.elapsed = now - since;
             s.ac_ok = psu_ctrl_ac_ok();
             s.pwr_ok = psu_ctrl_pwr_ok();
@@ -443,7 +449,7 @@ static void run_controller(deck_settings_t cfg)
                           : 0;
             if (s.saver) {
                 s.idle_ms -= cfg.saver_s * 1000u;
-                // The zzZ saver remains visible at low brightness. Only the explicit
+                // The face and running Zs remain visible at low brightness. Only the explicit
                 // “关闭显示” mode powers down the OLED panel.
                 level = s.saver == 1 ? 8 : 0;
             }

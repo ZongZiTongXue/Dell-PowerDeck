@@ -213,6 +213,8 @@ static esp_err_t api_status(httpd_req_t *req)
     cJSON_AddBoolToObject(r, "oled", ui_ready());
     cJSON_AddNumberToObject(r, "limit_remaining", psu_limit_seconds());
     cJSON_AddBoolToObject(r, "limit_reached", psu_limit_reached());
+    uint32_t session = psu_output_seconds();
+    add_sample(r, "output_seconds", session == UINT32_MAX ? NAN : (double)session);
     cJSON_AddNumberToObject(r, "current_page", ui_page());
     cJSON_AddNumberToObject(r, "style", deck_get().style);
     cJSON_AddBoolToObject(r, "pmbus_online", d.online);
@@ -255,6 +257,17 @@ static esp_err_t api_status(httpd_req_t *req)
     static const char *const fan_mode[] = {
         [FAN_PROBE] = "probe", [FAN_PERCENT] = "percent", [FAN_D495] = "d495", [FAN_RPM] = "rpm"};
     cJSON_AddStringToObject(r, "fan_mode", fan_mode[pmbus_fan_mode(&d)]);
+    if (settings_lock()) {
+        fan_status_t f = sched_fan_status();
+        int mode = cooling_get()->mode;
+        settings_unlock();
+        cJSON_AddNumberToObject(r, "cool_mode", mode);
+        cJSON_AddBoolToObject(r, "fan_manual", f.manual);
+        cJSON_AddBoolToObject(r, "fan_rule", f.rule);
+        cJSON_AddBoolToObject(r, "fan_failed", f.failed);
+        cJSON_AddBoolToObject(r, "fan_no_sensor", f.no_sensor);
+        add_sample(r, "fan_sent", f.sent >= 0 ? (double)f.sent : NAN);
+    }
     add_sample(r, "fan_config", d.fan_config >= 0 ? d.fan_config : NAN);
     add_sample(r, "efficiency", d.efficiency);
     add_sample(r, "loss", d.loss);
@@ -340,6 +353,40 @@ static esp_err_t api_clear_faults(httpd_req_t *req)
     return send_ok(req);
 }
 
+static bool cooling_byte(const cJSON *item, uint8_t *out)
+{
+    if (!cJSON_IsNumber(item) || !isfinite(item->valuedouble) || item->valuedouble != item->valueint ||
+        item->valueint < 0 || item->valueint > 100) return false;
+    *out = (uint8_t)item->valueint;
+    return true;
+}
+
+static esp_err_t api_cooling(httpd_req_t *req)
+{
+    char buf[384];
+    if (read_body(req, buf, sizeof buf) < 0) return send_err(req, "温控参数不完整");
+    cJSON *j = cJSON_Parse(buf);
+    if (!j) return send_err(req, "温控格式错误");
+    cooling_t next = {.version = 1};
+    cJSON *temp = cJSON_GetObjectItem(j, "temp"), *speed = cJSON_GetObjectItem(j, "speed");
+    bool ok = cooling_byte(cJSON_GetObjectItem(j, "mode"), &next.mode) &&
+              cooling_byte(cJSON_GetObjectItem(j, "source"), &next.source) &&
+              cooling_byte(cJSON_GetObjectItem(j, "fixed"), &next.fixed) &&
+              cJSON_IsArray(temp) && cJSON_GetArraySize(temp) == COOL_POINTS &&
+              cJSON_IsArray(speed) && cJSON_GetArraySize(speed) == COOL_POINTS;
+    for (int i = 0; ok && i < COOL_POINTS; i++) {
+        ok = cooling_byte(cJSON_GetArrayItem(temp, i), &next.temp[i]) &&
+             cooling_byte(cJSON_GetArrayItem(speed, i), &next.speed[i]);
+    }
+    cJSON_Delete(j);
+    if (!ok || !cooling_valid(&next)) return send_err(req, "温度须依次升高，风扇比例须为 1–100% 且不能下降");
+    if (!settings_lock()) return send_err(req, "设备忙，请重试");
+    bool saved = cooling_save(&next);
+    if (saved) sched_fan_resume();
+    settings_unlock();
+    return saved ? send_ok(req) : send_err(req, "温控设置保存失败，已保留原配置");
+}
+
 static esp_err_t api_fan(httpd_req_t *req)
 {
     char buf[160];
@@ -351,7 +398,11 @@ static esp_err_t api_fan(httpd_req_t *req)
     if (!isfinite(pct) || pct < 0 || pct > 100 || pct != floor(pct))
         return send_err(req, "请输入 0–100 的整数，0 表示系统自动");
     if (psu_ctrl_state() != PSU_STATE_ON) return send_err(req, "仅在输出运行时允许调速");
-    esp_err_t result = pmbus_write_fan_percent((uint8_t)pct);
+    if (!settings_lock()) return send_err(req, "设备忙，请重试");
+    bool rule = sched_fan_status().rule;
+    esp_err_t result = sched_fan_manual((uint8_t)pct);
+    settings_unlock();
+    if (rule) return send_err(req, "风扇规则正在生效，暂停规则后可手动调速");
     if (result == ESP_ERR_INVALID_STATE)
         return send_err(req, "输出未就绪或总线不可用，请核对输出状态和 PMBus 连接。");
     if (result == ESP_ERR_NOT_SUPPORTED) return send_err(req, "风扇使用 RPM 转速模式，已取消百分比写入。");
@@ -377,9 +428,19 @@ static esp_err_t api_settings_get(httpd_req_t *req)
 {
     if (!settings_lock()) return send_err(req, "busy");
     app_settings_t view = *settings_get();
+    cooling_t cool = *cooling_get();
     settings_unlock();
     app_settings_t *c = &view;
     cJSON *r = cJSON_CreateObject();
+    cJSON *policy = cJSON_AddObjectToObject(r, "cooling");
+    cJSON_AddNumberToObject(policy, "mode", cool.mode);
+    cJSON_AddNumberToObject(policy, "source", cool.source);
+    cJSON_AddNumberToObject(policy, "fixed", cool.fixed);
+    cJSON *temp = cJSON_AddArrayToObject(policy, "temp"), *speed = cJSON_AddArrayToObject(policy, "speed");
+    for (int i = 0; i < COOL_POINTS; i++) {
+        cJSON_AddItemToArray(temp, cJSON_CreateNumber(cool.temp[i]));
+        cJSON_AddItemToArray(speed, cJSON_CreateNumber(cool.speed[i]));
+    }
     cJSON_AddBoolToObject(r, "password_set", access_enabled());
     deck_settings_t deck = deck_get();
     cJSON_AddNumberToObject(r, "tx_dbm", deck.tx_dbm);
@@ -708,13 +769,13 @@ static esp_err_t api_cond_add(httpd_req_t *req)
     memset(&t, 0, sizeof(t));
     int domain = jint(j, "domain", -1), quantity = jint(j, "quantity", -1), cmp = jint(j, "compare", -1);
     int action = jint(j, "action", CACTION_SHUTDOWN), fan_percent = jint(j, "fan_percent", 0);
-    int minutes = jint(j, "minutes", -1);
+    int minutes = jint(j, "minutes", action == CACTION_FAN ? 0 : -1);
     double threshold = jnum(j, "threshold", NAN);
     bool valid_source = (domain == CDOM_INPUT || domain == CDOM_OUTPUT)
                             ? (quantity >= 0 && quantity <= 1)
                             : (domain == CDOM_THERMAL && quantity >= 0 && quantity <= 3);
     if (!valid_source || cmp < 0 || cmp > 1 || action < CACTION_SHUTDOWN || action > CACTION_FAN ||
-        (action == CACTION_SHUTDOWN && (minutes < 0 || minutes > 60000)) ||
+        (minutes < 0 || minutes > 60000) ||
         (action == CACTION_FAN && (fan_percent < 0 || fan_percent > 100)) || !isfinite(threshold) ||
         threshold < 0 || threshold > 100000) {
         settings_unlock();
@@ -728,7 +789,7 @@ static esp_err_t api_cond_add(httpd_req_t *req)
     t.compare = cmp;
     t.action = (uint8_t)action;
     t.threshold = (float)threshold;
-    t.minutes = (uint16_t)(action == CACTION_FAN ? 0 : minutes);
+    t.minutes = (uint16_t)minutes;
     t.fan_percent = (uint8_t)fan_percent;
     c->cond_tasks[c->cond_count++] = t;
     uint32_t id = t.id;
@@ -1185,6 +1246,7 @@ esp_err_t web_start(void)
     reg("/api/power", HTTP_POST, api_power);
     reg("/api/clear_faults", HTTP_POST, api_clear_faults);
     reg("/api/fan", HTTP_POST, api_fan);
+    reg("/api/cooling", HTTP_POST, api_cooling);
     reg("/api/reboot", HTTP_POST, api_reboot);
     reg("/api/tasks", HTTP_GET, api_tasks_get);
     reg("/api/tasks/period/add", HTTP_POST, api_period_add);

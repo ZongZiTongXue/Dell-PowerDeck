@@ -4,6 +4,8 @@ const $ = (id) => document.getElementById(id),
 const put = (id, t) => ($(id).textContent = t),
   show = (id, b) => ($(id).hidden = !b);
 const iconPaths = {
+  close: 'M6 6l12 12M6 18L18 6',
+  check: 'M3 12l6 6L21 6',
   grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   display: 'M2 4h20v14H2z M8 21h8m-4-3v3 M5 13l4-4 3 3 5-5',
   clock: 'M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20 M12 6v6l4 2',
@@ -26,6 +28,7 @@ const svg = (k) =>
 const pages = {
   overview: ['电源总览', '总览', 'grid'],
   display: ['屏幕与按键', '屏幕', 'display'],
+  cooling: ['风扇与温控', '温控', 'fan'],
   automation: ['自动任务', '任务', 'clock'],
   diagnostics: ['高级诊断', '诊断', 'pulse'],
   settings: ['设备设置', '设置', 'settings'],
@@ -65,11 +68,13 @@ const events = [
   '系统运行',
   '关于设备',
   '输入输出电压',
+  '输出时长',
 ];
 const defaultPages = [
   [0, '总览'],
   [7, '输出'],
   [6, '输入'],
+  [11, '时长'],
   [10, '电压'],
   [2, '散热'],
   [1, '能效'],
@@ -152,7 +157,7 @@ fields('visuals', [
       [600, '10 分钟'],
     ],
   ],
-  ['saver_mode', '待机屏保', ['关闭', '低亮度飘动的 zzZ', '关闭显示']],
+  ['saver_mode', '待机屏保', ['关闭', '低亮度睡脸 · 流水 zzZ', '关闭显示']],
   [
     'saver_s',
     '待机多久后休眠',
@@ -209,18 +214,7 @@ fields('conditional', [
       [2, '温度'],
     ],
   ],
-  [
-    'quantity',
-    '读数',
-    [
-      [0, '电流 A'],
-      [1, '功率 W'],
-      [2, '平均温度 ℃'],
-      [3, 'T1 ℃'],
-      [4, 'T2 ℃'],
-      [5, 'T3 ℃'],
-    ],
-  ],
+  ['quantity', '读数', []],
   ['compare', '条件', ['大于等于', '小于等于']],
   ['threshold', '阈值', 'number', 'min="0" step="0.01" value="30"'],
   [
@@ -228,14 +222,70 @@ fields('conditional', [
     '达到条件后',
     [
       ['0', '关机'],
-      ['1', '风扇设为目标'],
+      ['1', '风扇联动'],
     ],
   ],
   ['fan_percent', '风扇目标（0 自动）', 'number', 'min="0" max="100" value="60"'],
   ['minutes', '持续时间（分钟）', 'number', 'min="0" max="60000" value="5"'],
 ]);
-$('condition').elements.domain.value = '1';
-$('condition').elements.quantity.value = '1';
+const cond = $('condition').elements;
+cond.domain.value = '1';
+function updateCondition() {
+  const fan = cond.action.value === '1';
+  cond.fan_percent.parentElement.hidden = !fan;
+  cond.fan_percent.disabled = !fan;
+  const target = +cond.fan_percent.value;
+  const result = !fan ? '关闭输出' : target ? '风扇至少 ' + target + '%' : '交还电源自动调速';
+  const wait = +cond.minutes.value;
+  const [quantity, unit] = cond.quantity.selectedOptions[0].text.split(' ');
+  const source = (cond.domain.value === '2' ? '' : cond.domain.selectedOptions[0].text) + quantity;
+  put(
+    'condSummary',
+    source +
+      (cond.compare.value === '0' ? ' ≥ ' : ' ≤ ') +
+      cond.threshold.value +
+      ' ' +
+      unit +
+      (wait ? ' 持续 ' + wait + ' 分钟' : '') +
+      ' → ' +
+      result +
+      (fan ? '。条件解除时恢复原策略。' : '。'),
+  );
+}
+function setQuantities() {
+  const thermal = cond.domain.value === '2';
+  const labels = thermal ? ['平均温度 ℃', 'T1 ℃', 'T2 ℃', 'T3 ℃'] : ['电流 A', '功率 W'];
+  cond.quantity.replaceChildren(...labels.map((label, i) => new Option(label, i)));
+  cond.quantity.value = thermal ? '0' : '1';
+  cond.quantity.syncChoice?.();
+  updateCondition();
+}
+cond.domain.onchange = setQuantities;
+cond.action.onchange = () => {
+  cond.minutes.value = cond.action.value === '1' ? 0 : 5;
+};
+$('condition').oninput = $('condition').onchange = updateCondition;
+setQuantities();
+$('addBoost').onclick = () => {
+  go('automation');
+  cond.domain.value = '1';
+  setQuantities();
+  fill('condition', {
+    domain: 1,
+    quantity: 1,
+    compare: 0,
+    threshold: 200,
+    action: 1,
+    minutes: 0,
+    fan_percent: 75,
+  });
+  updateCondition();
+  $('condition').scrollIntoView({ block: 'center' });
+};
+$('quickFan').onclick = () => {
+  go('overview');
+  $('fanForm').scrollIntoView({ block: 'center' });
+};
 const hex = (n, d = 2) => (Number.isFinite(n) ? '0x' + n.toString(16).padStart(d, '0').toUpperCase() : '—');
 fields('profileFields', [
   ['profile', '输出电压解码', profiles],
@@ -247,8 +297,27 @@ fields('profileFields', [
   ['auto_power_on', '上电自动启动', 'check'],
 ]);
 fields('wifi', [
-  ['boot_network', '开机联网方式', [[1, '仅设备热点'], [2, '仅连路由器'], [3, '热点 + 路由器'], [0, '关闭 Wi-Fi']]],
-  ['tx_dbm', 'Wi-Fi 发射上限', [[20, '20 dBm · 最强'], [18, '18 dBm'], [14, '14 dBm · 均衡'], [11, '11 dBm'], [5, '5 dBm · 近距']]],
+  [
+    'boot_network',
+    '开机联网方式',
+    [
+      [1, '仅设备热点'],
+      [2, '仅连路由器'],
+      [3, '热点 + 路由器'],
+      [0, '关闭 Wi-Fi'],
+    ],
+  ],
+  [
+    'tx_dbm',
+    'Wi-Fi 发射上限',
+    [
+      [20, '20 dBm · 最强'],
+      [18, '18 dBm'],
+      [14, '14 dBm · 均衡'],
+      [11, '11 dBm'],
+      [5, '5 dBm · 近距'],
+    ],
+  ],
   ['sta_ssid', '路由器 Wi-Fi 名称', 'text'],
   ['ap_ssid', '热点名称', 'text'],
   ['sta_pass', 'Wi-Fi 新密码', 'password', 'maxlength="63"'],
@@ -332,13 +401,14 @@ let d = {},
   historyData = [],
   timer,
   demoStart,
+  demoOutputStart = -7623000,
   lastFan = null,
   refreshBusy = false,
   screenBusy = false,
   trendLoaded = false,
   energyUnit = 'Wh';
 const sampleData = {
-  fw: '2.3.0',
+  fw: '2.4.0',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',
@@ -437,7 +507,15 @@ const mock = {
     address: 88,
     profile: 1,
   },
-  settings: { ap_enabled: true, ap_ssid: 'Dell-PowerDeck', brightness: 85, wifi_enabled: true, sta_ssid: 'Studio Wi-Fi', standby_eco: true, tx_dbm: 20 },
+  settings: {
+    ap_enabled: true,
+    ap_ssid: 'Dell-PowerDeck',
+    brightness: 85,
+    wifi_enabled: true,
+    sta_ssid: 'Studio Wi-Fi',
+    standby_eco: true,
+    tx_dbm: 20,
+  },
   cal: Object.fromEntries(Object.keys(calLabels).map((k) => [k, k === 'vout' ? 0.383 : 0])),
   tasks: { period: [], condition: [] },
 };
@@ -471,8 +549,14 @@ function simulate(path, body, del) {
       if (Number.isFinite(sampleData[key])) sampleData[key] += mock.cal[k] - v;
     }
   }
+  if (path === 'cooling') {
+    mock.settings.cooling = structuredClone(body);
+    sampleData.fan_manual = false;
+    return { ok: true };
+  }
   if (path === 'fan') {
-    sampleData.fan_target = body.percent;
+    sampleData.fan_manual = true;
+    mock.manualTarget = body.percent;
     return { ok: true };
   }
   if (body) {
@@ -489,6 +573,7 @@ function simulate(path, body, del) {
         }, 1250);
         return { ok: true };
       }
+      if (body.on) demoOutputStart = performance.now();
       sampleData.state = body.on ? 'ON' : 'OFF';
       sampleData.pwr_ok = body.on;
       Object.assign(
@@ -542,9 +627,39 @@ function simulate(path, body, del) {
     sampleData.style = mock.deck.style;
     return { ok: true };
   }
+  const policy = mock.settings.cooling || example;
+  sampleData.cool_mode = policy.mode;
+  const running = sampleData.state === 'ON' && sampleData.pwr_ok && sampleData.pmbus_online;
+  let boost = -1;
+  for (const rule of mock.tasks.condition) {
+    if (rule.action !== 1) continue;
+    const temps = [sampleData.t1, sampleData.t2, sampleData.t3].filter(Number.isFinite);
+    const mean = temps.reduce((sum, t) => sum + t, 0) / temps.length;
+    const reading = rule.domain === 2
+      ? rule.quantity ? sampleData['t' + rule.quantity] : mean
+      : sampleData[(rule.quantity ? 'p' : 'i') + (rule.domain ? 'out' : 'in')];
+    if (!running || !rule.enabled || !Number.isFinite(reading) ||
+        !(rule.compare ? reading <= rule.threshold : reading >= rule.threshold)) {
+      delete rule.since;
+      continue;
+    }
+    rule.since ??= performance.now();
+    if (performance.now() - rule.since >= rule.minutes * 60000) boost = Math.max(boost, rule.fan_percent);
+  }
+  sampleData.fan_rule = boost >= 0;
+  if (sampleData.state !== 'ON') sampleData.fan_manual = false;
+  const curve = policy.mode === 2 && !sampleData.fan_manual;
+  const temp = chosenTemperature(policy, sampleData);
+  sampleData.fan_no_sensor = running && curve && !Number.isFinite(temp);
+  const base = sampleData.fan_manual ? mock.manualTarget : curve && Number.isFinite(temp)
+    ? interpolate(policy, temp) : policy.mode === 1 ? policy.fixed : 0;
+  sampleData.fan_sent = sampleData.fan_target = !running ? null
+    : sampleData.fan_no_sensor || boost === 0 ? 0 : Math.max(boost, base);
   const eco = mock.settings.standby_eco && sampleData.state === 'OFF' && !sampleData.alarm_code;
   sampleData.cpu_min_mhz = eco ? 40 : 160;
   sampleData.cpu_max_mhz = eco ? 80 : 160;
+  if (sampleData.state === 'ON')
+    sampleData.output_seconds = Math.floor((performance.now() - demoOutputStart) / 1000);
   sampleData.time = Date.now() / 1000;
   sampleData.uptime = 26532 + Math.floor(performance.now() / 1000);
   sampleData.chip_temp_seq = 1 + Math.floor(performance.now() / 2000);
@@ -574,11 +689,20 @@ async function api(path, body, del = false) {
     clearTimeout(timeout);
   }
 }
-function toast(msg) {
+function closeToast() {
   clearTimeout(toastTimer);
-  put('toast', msg);
+  $('toast').classList.add('leaving');
+  toastTimer = setTimeout(() => show('toast', false), 200);
+}
+$('hideToast').onclick = closeToast;
+function toast(msg, tone = 'ok') {
+  clearTimeout(toastTimer);
+  const box = $('toast');
+  box.className = tone;
+  $('toastIcon').innerHTML = svg(tone === 'ok' ? 'check' : tone === 'warn' ? 'warning' : 'clock');
+  put('toastText', msg);
   show('toast', true);
-  toastTimer = setTimeout(() => show('toast', false), 3000);
+  toastTimer = setTimeout(closeToast, tone === 'warn' ? 5000 : 3000);
 }
 async function dialog(title, msg, yes = '知道了', cancel = false, tone = '') {
   closeChoices();
@@ -589,7 +713,20 @@ async function dialog(title, msg, yes = '知道了', cancel = false, tone = '') 
     put('message', msg);
     put('confirm', yes);
     show('dismiss', cancel);
-    m.classList.toggle('danger', tone === 'danger');
+    const level = tone || (cancel ? 'ask' : 'notice');
+    m.dataset.tone = level;
+    $('modalIcon').innerHTML = svg(
+      level === 'danger' && title.includes('输出')
+        ? 'power'
+        : ['warning', 'fault', 'danger', 'error'].includes(level)
+          ? 'warning'
+          : title.includes('风扇')
+            ? 'fan'
+            : title.includes('输出')
+              ? 'power'
+              : 'pulse',
+    );
+    m.classList.toggle('danger', level === 'danger');
     m.showModal();
     let closing = false,
       finishClose;
@@ -624,7 +761,7 @@ async function dialog(title, msg, yes = '知道了', cancel = false, tone = '') 
   });
 }
 function error(e) {
-  return dialog('操作未完成', e.message || String(e));
+  return dialog('操作未完成', e.message || String(e), '知道了', false, 'error');
 }
 const action = (id, fn) => ($(id).onclick = () => Promise.resolve().then(fn).catch(error));
 function submit(id, fn) {
@@ -640,7 +777,7 @@ function submit(id, fn) {
     } finally {
       btn.disabled =
         id === 'period'
-          ? !d.clock_ready
+          ? !timeReady()
           : id === 'update' && (!online || d.state !== 'OFF' || !$('file').files.length || demo);
     }
   };
@@ -658,7 +795,7 @@ function fill(id, values) {
 function values(id) {
   const obj = {};
   for (const e of $(id).elements) {
-    if (!e.name || (e.type === 'radio' && !e.checked)) continue;
+    if (!e.name || e.disabled || (e.type === 'radio' && !e.checked)) continue;
     obj[e.name] =
       e.type === 'checkbox'
         ? e.checked
@@ -698,6 +835,38 @@ try {
 $('energyUnitChoice').value = energyUnit;
 $('energyUnitChoice').onchange = (e) => setEnergyUnit(e.target.value);
 
+function duration(seconds) {
+  if (!Number.isFinite(seconds)) return '—';
+  const units = ['d', 'h', 'm', 's'];
+  const values = [
+    Math.floor(seconds / 86400),
+    Math.floor(seconds / 3600) % 24,
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ];
+  const first = values.findIndex((n, i) => n > 0 || i === 3);
+  return values
+    .slice(first)
+    .map((n, i) => String(n).padStart(i ? 2 : 1, '0') + units[first + i])
+    .join(' ');
+}
+function timeReady() {
+  return online && !updating && d.clock_ready && Number.isFinite(d.time) && d.time >= 1704067200;
+}
+function renderClock() {
+  const ready = timeReady();
+  const stamp = ready ? new Date((d.time + 28800) * 1000).toISOString() : '';
+  const state = !online ? '已断开' : updating ? '升级中' : d.sta_connected ? '校时中' : '未联网';
+  put('deviceTime', ready ? stamp.slice(11, 19) : state);
+  put(
+    'clock',
+    ready
+      ? (demo ? '模拟时间' : '已校时') + ' · 北京时间 ' + stamp.slice(0, 10) + ' ' + stamp.slice(11, 19)
+      : state + ' · 定时任务暂停，连接路由器并完成网络校时后启用',
+  );
+  $('period').querySelector('button:not([type=button])').disabled = !ready;
+  all('#periodList [data-enable]').forEach((e) => (e.disabled = !ready));
+}
 function render() {
   const on = ['ON', 'STARTING'].includes(d.state),
     fault = d.state === 'FAULT';
@@ -752,6 +921,7 @@ function render() {
   const load = Math.min(100, Math.max(0, d.load || 0));
   $('level').style.width = load + '%';
   $('level').className = load >= 85 ? 'load-hot' : load >= 60 ? 'load-warm' : 'load-cool';
+  const outputTime = [d.state === 'ON' ? '本次输出时长' : '上次输出时长', duration(d.output_seconds)];
   rows('signals', [
     ...(d.limit_reached || d.limit_remaining
       ? [['连续输出', d.limit_reached ? '到时已关闭' : span(d.limit_remaining)]]
@@ -760,6 +930,7 @@ function render() {
     ['输出就绪', d.pwr_ok ? '正常' : '未就绪', d.pwr_ok],
     ['PMBus', d.pmbus_online ? '在线' : '离线', d.pmbus_online],
     ['转换效率', fmt(d.efficiency, 1, ' %')],
+    outputTime,
   ]);
   rows('thermal', [
     ['电源 T1', fmt(d.t1, 1, ' ℃')],
@@ -780,16 +951,7 @@ function render() {
   );
   put('countdown', d.cd_active ? span(d.cd_remaining) : '未启动');
   $('cancel').disabled = !d.cd_active;
-  put(
-    'clock',
-    d.clock_ready && d.time > 1704067200
-      ? '设备时间（UTC+8） ' + new Date((d.time + 28800) * 1000).toISOString().slice(11, 19)
-      : d.sta_connected
-        ? '正在联网校时，定时任务暂停'
-        : '请连接路由器并校时，定时任务暂停',
-  );
-  $('period').querySelector('button:not([type=button])').disabled = !d.clock_ready;
-  all('#periodList [data-enable]').forEach((e) => (e.disabled = !d.clock_ready));
+  renderClock();
   rows('identity', [
     ['制造商', d.mfr_id],
     ['型号', d.mfr_model],
@@ -892,13 +1054,16 @@ function render() {
   all('#pageOrder [data-page]').forEach((e) =>
     e.classList.toggle('selected', Number(e.dataset.page) === d.current_page),
   );
-  const cpu = d.cpu_max_mhz ? (d.cpu_min_mhz === d.cpu_max_mhz ? '' : d.cpu_min_mhz + '–') + d.cpu_max_mhz + ' MHz' : '—';
+  const cpu = d.cpu_max_mhz
+    ? (d.cpu_min_mhz === d.cpu_max_mhz ? '' : d.cpu_min_mhz + '–') + d.cpu_max_mhz + ' MHz'
+    : '—';
   const signal = d.sta_connected ? fmt(d.sta_rssi, 0, ' dBm') : '未连接';
   put('cpuRange', cpu);
   put('txLimit', fmt(d.tx_dbm, 1, ' dBm'));
   put('staSignal', signal);
   rows('runtime', [
-    ['运行时长', (d.uptime >= 86400 ? Math.floor(d.uptime / 86400) + ' 天 ' : '') + span(d.uptime % 86400)],
+    ['开机时长', duration(d.uptime)],
+    outputTime,
     ['可用内存', fmt(d.free_heap / 1024, 1, ' KiB')],
     ['运行分区', d.slot],
     ['CPU 调频范围', cpu],
@@ -919,7 +1084,7 @@ function render() {
   rows('info', [
     ['固件', 'PowerDeck v' + d.fw],
     ['芯片', d.chip],
-    ['运行时间', span(d.uptime)],
+    ['开机时长', duration(d.uptime)],
     ['剩余内存', fmt(d.free_heap / 1024, 1, ' KiB')],
     ['使用中的分区', d.slot],
     ['升级槽容量', fmt(d.slot_size / 1048576, 3, ' MiB')],
@@ -952,6 +1117,7 @@ function render() {
         .join('\n'),
       '查看诊断',
       true,
+      fault ? 'fault' : 'warning',
     ).then((v) => {
       if (v) go('diagnostics');
     });
@@ -1093,6 +1259,7 @@ function go(id) {
   if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
   if (id === 'automation') loadTasks().catch(error);
   if (id === 'display') mirror();
+  if (id === 'cooling') paintCurve();
   chart();
 }
 all('[data-go]').forEach((el) => (el.onclick = () => go(el.dataset.go)));
@@ -1125,6 +1292,7 @@ async function loadSettings() {
     cal = await api('cal');
   cfg = config;
   net = settings;
+  setCooling(net.cooling || example);
   fill('appearance', { ...net, ...cfg });
   fill('advanced', { ...net, ...cfg });
   fillNetwork();
@@ -1169,7 +1337,8 @@ async function refresh() {
     }
     d = item;
     online = true;
-    if (!demo && item.sta_connected && !lastStaConnected) toast('联网成功 · ' + (item.sta_ip || '已获取地址'));
+    if (!demo && item.sta_connected && !lastStaConnected)
+      toast('联网成功 · ' + (item.sta_ip || '已获取地址'));
     lastStaConnected = !!item.sta_connected;
     if (!demo && !trendLoaded) await loadTrend();
     if (!historyData.length || Date.now() - historyData[historyData.length - 1][0] >= 950)
@@ -1188,8 +1357,9 @@ async function refresh() {
     put('link', '连接中断');
     $('link').className = 'badge bad';
     $('power').disabled = $('install').disabled = true;
-    if (online) dialog('连接中断', '界面保留上次读数，正在尝试重新连接。');
+    if (online) dialog('连接中断', '界面保留上次读数，正在尝试重新连接。', '知道了', false, 'warning');
     online = false;
+    renderClock();
     renderFan();
     lastAlarm = 0;
   } finally {
@@ -1206,7 +1376,7 @@ async function post(path, payload = {}, msg = '设置已保存', del = false) {
   if (!online) throw Error('设备尚未连接');
   if (updating) throw Error('正在升级，请等待设备重启');
   await api(path, payload, del);
-  if (msg) toast(msg);
+  if (msg) toast(msg, path === 'power' ? 'info' : 'ok');
 }
 async function waitPowerState(expected, timeout = 4500) {
   const until = Date.now() + timeout;
@@ -1243,7 +1413,7 @@ action('power', async () => {
   await post('power', { on }, '正在读取 PWR_OK，状态会自动更新');
   if (on && !demo) await new Promise((resolve) => setTimeout(resolve, 45));
   const confirmed = await waitPowerState(on ? 'ON' : 'OFF');
-  if (!confirmed) toast('PWR_OK 尚未在超时内就绪，继续等待设备状态');
+  if (!confirmed) toast('PWR_OK 尚未在超时内就绪，继续等待设备状态', 'warn');
   await refresh();
 });
 for (const id of ['clear', 'resetFault'])
@@ -1296,8 +1466,19 @@ submit('network', async () => {
   if (!obj.ap_ssid) throw Error('请保留热点名称，以便使用临时热点。');
   for (const k of ['sta', 'ap']) if (!obj[k + '_pass']) delete obj[k + '_pass'];
   if (!obj.ap_enabled) {
-    const warning = obj.wifi_enabled ? '重启后请通过路由器分配的 IP 访问。' : '重启后网页、OTA 和联网定时将不可用。';
-    if (!(await dialog('关闭开机热点？', warning + '如需恢复，看到 Loading 后短按 BOOT，临时热点仅本次开启。', '确认保存', true, 'danger'))) return;
+    const warning = obj.wifi_enabled
+      ? '重启后请通过路由器分配的 IP 访问。'
+      : '重启后网页、OTA 和联网定时将不可用。';
+    if (
+      !(await dialog(
+        '关闭开机热点？',
+        warning + '如需恢复，看到 Loading 后短按 BOOT，临时热点仅本次开启。',
+        '确认保存',
+        true,
+        'danger',
+      ))
+    )
+      return;
     if (!obj.wifi_enabled) obj.confirm_offline = true;
   }
   await post('settings', obj, '已保存，联网方式和发射上限重启生效');
@@ -1325,7 +1506,7 @@ action('forgetSta', () => clearNetworkPassword('sta'));
 action('openAp', () => clearNetworkPassword('ap'));
 submit('fanForm', async () => {
   const blocked = fanBlock();
-  if (blocked) return dialog('暂时无法调速', blocked);
+  if (blocked) return dialog('暂时无法调速', blocked, '知道了', false, 'warning');
   const { percent } = values('fanForm');
   const mode = d.fan_mode;
   const detail =
@@ -1345,7 +1526,7 @@ submit('fanForm', async () => {
     return;
   const reason = fanBlock();
   if (reason || mode !== d.fan_mode) throw Error(reason || '调速模式已变化，请重新确认。');
-  await post('fan', { percent }, `已发送 ${percent}% 目标，请核对实测转速。`);
+  await post('fan', { percent }, `本次输出已发送 ${percent}% 调速请求`);
   lastFan = percent;
   renderFan();
   await refresh();
@@ -1385,7 +1566,7 @@ async function loadTasks() {
           (v.compare ? ' ≤ ' : ' ≥ ') +
           v.threshold +
           (v.action === 1
-            ? ` · 风扇 ${v.fan_percent === 0 ? '系统自动' : v.fan_percent + '%'}`
+            ? ` · ${v.minutes ? v.minutes + ' 分钟后' : ''}风扇${v.fan_percent === 0 ? '自动' : '至少 ' + v.fan_percent + '%'}`
             : ` · ${v.minutes} 分钟后关机`);
       }
       const div = document.createElement('div');
@@ -1393,7 +1574,7 @@ async function loadTasks() {
       div.innerHTML = `<span>${safe(desc)}</span><button>${v.enabled ? '暂停' : '启用'}</button><button class="danger">删除</button>`;
       if (kind === 'period' && !v.enabled) {
         div.querySelector('button').dataset.enable = '1';
-        div.querySelector('button').disabled = !d.clock_ready;
+        div.querySelector('button').disabled = !timeReady();
       }
       div.querySelectorAll('button').forEach(
         (el, i) =>
@@ -1430,11 +1611,15 @@ submit('period', async () => {
   await loadTasks();
 });
 submit('condition', async () => {
-  await post('tasks/condition/add', values('condition'), '已添加条件任务');
+  const rule = values('condition');
+  if (rule.action && d.fan_mode === 'rpm') throw Error('该电源使用 RPM 模式，不支持百分比调速。');
+  if (rule.action && !(await dialog('启用风扇联动？', $('condSummary').textContent, '启用规则', true)))
+    return;
+  await post('tasks/condition/add', rule, '已添加条件任务');
   await loadTasks();
 });
 action('clearTasks', async () => {
-  if (await dialog('清空全部任务？', '此操作将删除定时开关和条件关机任务。', '清空', true)) {
+  if (await dialog('清空全部任务？', '此操作将删除定时开关、条件关机和风扇联动任务。', '清空', true)) {
     await post('tasks/clear', {}, '已清空');
     await loadTasks();
   }
@@ -1467,13 +1652,23 @@ function upload(file) {
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
         const now = performance.now();
-        if (!xhr._speedAt) { xhr._speedAt = now; xhr._speedBytes = e.loaded; }
+        if (!xhr._speedAt) {
+          xhr._speedAt = now;
+          xhr._speedBytes = e.loaded;
+        }
         const seconds = Math.max(0.001, (now - xhr._speedAt) / 1000);
         const speed = Math.max(0, e.loaded - xhr._speedBytes) / seconds;
         bar.value = Math.round((e.loaded * 100) / e.total);
-        const rate = speed >= 1048576 ? (speed / 1048576).toFixed(2) + ' MB/s' : (speed / 1024).toFixed(0) + ' KB/s';
-        put('otaNote', bar.value === 100 ? '正在验证固件，请勿断电' : '正在上传 ' + bar.value + '% · ' + rate);
-        if (seconds >= 0.5) { xhr._speedAt = now; xhr._speedBytes = e.loaded; }
+        const rate =
+          speed >= 1048576 ? (speed / 1048576).toFixed(2) + ' MB/s' : (speed / 1024).toFixed(0) + ' KB/s';
+        put(
+          'otaNote',
+          bar.value === 100 ? '正在验证固件，请勿断电' : '正在上传 ' + bar.value + '% · ' + rate,
+        );
+        if (seconds >= 0.5) {
+          xhr._speedAt = now;
+          xhr._speedBytes = e.loaded;
+        }
       }
     };
     xhr.onload = () => {
@@ -1508,6 +1703,7 @@ submit('update', async () => {
   if (!online || d.state !== 'OFF') throw Error('请先确认设备处于待机');
   const oldSlot = d.slot;
   updating = true;
+  renderClock();
   $('power').disabled = true;
   $('reboot').disabled = true;
   $('file').disabled = true;
@@ -1714,13 +1910,295 @@ submit('calibration', async () => {
   loadCalibration(data);
   toast('校准已保存');
 });
+const modes = ['电源自动', '固定比例', '温控曲线'];
+const example = { mode: 0, source: 0, fixed: 60, temp: [30, 40, 50, 60, 70], speed: [35, 45, 60, 80, 100] };
+const coolForm = $('coolForm'),
+  controls = coolForm.elements,
+  plot = $('curvePlot');
+const pointIndices = [0, 1, 2, 3, 4];
+$('pointInputs').innerHTML = ['temp', 'speed']
+  .map((field, row) => {
+    const unit = row ? '%' : '℃';
+    return (
+      '<span>' +
+      unit +
+      '</span>' +
+      pointIndices
+        .map(
+          (i) =>
+            '<input type="number" required min="' +
+            row +
+            '" max="100" name="' +
+            field +
+            i +
+            '" aria-label="第' +
+            (i + 1) +
+            '点' +
+            (row ? '比例' : '温度') +
+            unit +
+            '" />',
+        )
+        .join('')
+    );
+  })
+  .join('');
+function setCooling(c) {
+  controls.mode.value = c.mode;
+  controls.source.value = c.source;
+  controls.source.syncChoice?.();
+  $('fixedSlider').value = controls.fixed.value = c.fixed;
+  pointIndices.forEach((i) => {
+    controls['temp' + i].value = c.temp[i];
+    controls['speed' + i].value = c.speed[i];
+  });
+  coolChanged();
+}
+function coolingDraft() {
+  return {
+    mode: +controls.mode.value,
+    source: +controls.source.value,
+    fixed: controls.fixed.valueAsNumber,
+    temp: pointIndices.map((i) => controls['temp' + i].valueAsNumber),
+    speed: pointIndices.map((i) => controls['speed' + i].valueAsNumber),
+  };
+}
+function validCurve(c) {
+  return (
+    c.temp.every((t, i) => Number.isInteger(t) && t >= 0 && t <= 100 && (!i || t > c.temp[i - 1])) &&
+    c.speed.every((v, i) => Number.isInteger(v) && v >= 1 && v <= 100 && (!i || v >= c.speed[i - 1]))
+  );
+}
+function chosenTemperature(c, data) {
+  if (!data.pmbus_online) return null;
+  if (c.source) return data['t' + c.source];
+  const temps = [data.t1, data.t2, data.t3].filter(Number.isFinite);
+  return temps.length ? Math.max(...temps) : null;
+}
+function interpolate(c, t) {
+  if (t <= c.temp[0]) return c.speed[0];
+  for (let i = 1; i < 5; i++) {
+    if (t <= c.temp[i])
+      return Math.round(
+        c.speed[i - 1] + ((t - c.temp[i - 1]) * (c.speed[i] - c.speed[i - 1])) / (c.temp[i] - c.temp[i - 1]),
+      );
+  }
+  return c.speed[4];
+}
+function paintCurve() {
+  if (tab !== 'cooling' || $('curveBlock').hidden) return;
+  const c = coolingDraft(),
+    valid = validCurve(c),
+    t = online ? chosenTemperature(c, d) : null;
+  const estimate = valid && Number.isFinite(t) ? interpolate(c, t) : null;
+  put(
+    'curveEstimate',
+    !valid ? '检查节点' : estimate == null ? '无温度' : fmt(t, 1, ' ℃') + ' → ' + estimate + '%',
+  );
+  const w = plot.clientWidth || 480,
+    h = plot.clientHeight || 218;
+  const x = (v) => 40 + (v * (w - 62)) / 100,
+    y = (v) => h - 30 - (v * (h - 52)) / 100;
+  const path = valid
+    ? 'M' +
+      x(0) +
+      ' ' +
+      y(c.speed[0]) +
+      c.temp.map((a, i) => ' L' + x(a) + ' ' + y(c.speed[i])).join('') +
+      ' L' +
+      x(100) +
+      ' ' +
+      y(c.speed[4])
+    : '';
+  plot.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+  let html =
+    '<defs><linearGradient id="shade" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".25"/><stop offset="1" stop-color="currentColor" stop-opacity=".015"/></linearGradient></defs>';
+  for (let v = 0; v <= 100; v += 20) {
+    html +=
+      '<path d="M40 ' +
+      y(v) +
+      'H' +
+      x(100) +
+      '" stroke="var(--edge)" stroke-dasharray="4 4"/>' +
+      '<text x="32" y="' +
+      (y(v) + 4) +
+      '" text-anchor="end">' +
+      v +
+      '%</text>' +
+      '<text x="' +
+      x(v) +
+      '" y="' +
+      (h - 8) +
+      '" text-anchor="middle">' +
+      v +
+      '°</text>';
+  }
+  if (valid) {
+    html +=
+      '<path d="' +
+      path +
+      'V' +
+      y(0) +
+      'H40Z" fill="url(#shade)"/><path d="' +
+      path +
+      '" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>';
+    if (estimate != null && t >= 0 && t <= 100)
+      html +=
+        '<path d="M' +
+        x(t) +
+        ' ' +
+        y(0) +
+        'V' +
+        y(estimate) +
+        '" stroke="var(--green)" stroke-dasharray="3 3"/><circle cx="' +
+        x(t) +
+        '" cy="' +
+        y(estimate) +
+        '" r="5" fill="var(--green)" stroke="var(--paper)" stroke-width="2"/>';
+    c.temp.forEach((a, i) => {
+      html +=
+        '<g transform="translate(' +
+        x(a) +
+        ' ' +
+        y(c.speed[i]) +
+        ')"><circle r="6" fill="var(--paper)" stroke="currentColor" stroke-width="3"/><circle data-knot="' +
+        i +
+        '" r="14" fill="transparent"/></g>';
+    });
+  }
+  plot.innerHTML = html;
+}
+let dragPoint = null;
+plot.onpointerdown = (e) => {
+  if (e.target.dataset.knot == null) return;
+  dragPoint = +e.target.dataset.knot;
+  plot.setPointerCapture(e.pointerId);
+};
+plot.onpointermove = (e) => {
+  if (dragPoint == null || !plot.hasPointerCapture(e.pointerId)) return;
+  const i = dragPoint,
+    c = coolingDraft(),
+    r = plot.getBoundingClientRect();
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
+  controls['temp' + i].value = clamp(
+    (100 * (e.clientX - r.left - 40)) / (r.width - 62),
+    (c.temp[i - 1] ?? -1) + 1,
+    (c.temp[i + 1] ?? 101) - 1,
+  );
+  controls['speed' + i].value = clamp(
+    (100 * (r.bottom - e.clientY - 30)) / (r.height - 52),
+    c.speed[i - 1] ?? 1,
+    c.speed[i + 1] ?? 100,
+  );
+  coolChanged();
+};
+plot.onlostpointercapture = () => {
+  dragPoint = null;
+};
+window.addEventListener('resize', paintCurve);
+function coolChanged() {
+  const c = coolingDraft();
+  show('fixedBlock', c.mode === 1);
+  show('curveBlock', c.mode === 2);
+  controls.fixed.disabled = c.mode !== 1;
+  all('#pointInputs input').forEach((el) => (el.disabled = c.mode !== 2));
+  const invalid = c.mode === 2 && !validCurve(c);
+  put(
+    'coolHelp',
+    invalid
+      ? '请按从低到高填写温度，比例为 1–100%，不能随温度升高而下降。'
+      : [
+          '由电源自行调节转速。保存后结束本次手动设置，已启用的条件联动仍会生效。',
+          '每次输出就绪后发送固定百分比。比例过低可能过热，请留意温度和实测转速。',
+          '两点之间平滑调速，超出范围沿用端点值。所选温度不可用时尝试交还电源自动调速。',
+        ][c.mode],
+  );
+  $('coolHelp').classList.toggle('invalid', invalid);
+  paintCurve();
+}
+coolForm.oninput = coolForm.onchange = (e) => {
+  if (e.target.id === 'fixedSlider') controls.fixed.value = e.target.value;
+  if (e.target === controls.fixed) $('fixedSlider').value = e.target.value;
+  coolChanged();
+};
+$('resetCurve').onclick = () =>
+  setCooling({ ...example, mode: 2, source: +controls.source.value, fixed: +controls.fixed.value });
+$('undoCool').onclick = () => setCooling(net.cooling || example);
+submit('coolForm', async () => {
+  const c = coolingDraft();
+  const saved = net.cooling || example;
+  if (c.mode !== 2) Object.assign(c, { temp: saved.temp, speed: saved.speed, source: saved.source });
+  if (c.mode !== 1) c.fixed = saved.fixed;
+  if (!validCurve(c)) throw Error('请检查温度和转速节点。');
+  if (c.mode && d.fan_mode === 'rpm') throw Error('此电源使用 RPM 模式，不支持百分比调速。');
+  const detail =
+    c.mode === 2
+      ? c.temp.map((v, i) => v + '℃ / ' + c.speed[i] + '%').join(' · ')
+      : c.mode
+        ? '每次输出就绪后发送 ' + c.fixed + '%。'
+        : '结束手动和固定调速。';
+  if (
+    !(await dialog(
+      '应用' + modes[c.mode] + '？',
+      detail + '\n重启后仍生效。已启用的风扇联动仍会生效。',
+      '保存并应用',
+      true,
+    ))
+  )
+    return;
+  await post('cooling', c, '策略已保存，输出就绪后生效');
+  net.cooling = c;
+  lastFan = null;
+  setCooling(c);
+  await refresh();
+});
+function renderCooling() {
+  const active = online && d.state === 'ON' && d.pwr_ok && d.pmbus_online;
+  const policy = modes[d.cool_mode ?? net.cooling?.mode ?? 0];
+  const why = !active
+    ? fanBlock()
+    : d.fan_mode === 'rpm'
+      ? 'RPM 模式不支持百分比调速。'
+      : d.fan_failed
+        ? '电源未确认调速命令。请检查风扇模式与总线。'
+        : d.fan_no_sensor
+          ? '温度不可用，暂停曲线并尝试恢复电源自动调速。'
+          : d.fan_rule
+            ? '条件联动中，解除后恢复原策略。'
+            : d.fan_manual
+              ? '本次手动设置在关闭输出或重新保存策略后结束。'
+              : '百分比是控制目标，实际转速以 RPM 读数为准。';
+  put('coolState', !online ? '已断开' : '已保存 · ' + policy);
+  put('coolRpm', online && d.pmbus_online ? fmt(d.fan, 0) : '—');
+  rows('coolRows', [
+    [
+      '当前控制',
+      !active
+        ? '未就绪'
+        : d.fan_failed
+          ? '写入失败'
+          : d.fan_no_sensor
+            ? '温度缺失'
+            : d.fan_rule
+              ? '条件联动'
+              : d.fan_manual
+                ? '本次手动'
+                : policy,
+    ],
+    ['最近已发送', active && d.fan_sent != null ? (d.fan_sent === 0 ? '自动请求' : d.fan_sent + '%') : '—'],
+    ['输出功率', online ? fmt(d.pout, 1, ' W') : '—'],
+    ...[1, 2, 3].map((i) => ['电源 T' + i, online ? fmt(d['t' + i], 1, ' ℃') : '—']),
+  ]);
+  put('coolNote', why);
+  paintCurve();
+}
 function fanBlock() {
   if (updating) return '正在升级，请等待控制板重新启动。';
   if (!online) return '设备未连接，请检查网络并等待重连。';
   if (d.state === 'FAULT') return '输出已锁定。请先排除故障。';
-  if (d.state === 'OFF') return '待机时可以预设目标。开启输出并就绪后，请再次点击写入，设备不会自动调速。';
+  if (d.state === 'OFF') return '待机中，输出就绪后才可手动调速。温控页可提前保存策略。';
   if (d.state !== 'ON' || !d.pwr_ok) return '正在等待输出就绪，请稍后再试。';
   if (!d.pmbus_online) return 'PMBus 离线，请检查通信状态。';
+  if (d.fan_rule) return '风扇联动中，暂停条件任务后可以手动调速。';
   if (d.fan_mode === 'rpm') return '电源报告风扇使用 RPM 模式，无法写入百分比。';
   return '';
 }
@@ -1735,13 +2213,15 @@ function renderFan() {
         : '写入前会检测百分比调速能力。';
   put('fanSpeed', '实测 ' + fmt(d.fan, 0, ' RPM'));
   const target = [];
-  if (lastFan !== null) target.push(`已发送 ${lastFan}%`);
+  const sent = Object.hasOwn(d, 'fan_sent') ? d.fan_sent : lastFan;
+  if (online && d.state === 'ON' && sent != null) target.push('已发送 ' + sent + '%');
   if (Number.isFinite(d.fan_target))
     target.push('回读 ' + fmt(d.fan_target, 0, d.fan_mode === 'rpm' ? ' RPM' : '%'));
   put('fanTarget', target.join(' · ') || '尚无目标回读');
   put('fanWrite', why ? '查看原因' : '写入目标');
   $('fanWrite').classList.toggle('primary', !why);
-  put('fanNote', why || hint + '可设置 0–100%，0% 表示交还系统自动温控。');
+  put('fanNote', why || hint + '仅本次输出有效，0% 请求电源自动调速。');
+  renderCooling();
 }
 $('fanSlider').oninput = (e) => ($('fanForm').elements.percent.value = e.target.value);
 $('fanForm').elements.percent.oninput = (e) => ($('fanSlider').value = e.target.value);
@@ -1758,8 +2238,20 @@ function renderNetworkName() {
     '开机开启热点并自动连接路由器，保留两种访问方式。',
   ];
   const rescue = mode & 1 ? '' : '看到 Loading 后短按 BOOT 可临时开启热点，沿用原热点密码。';
-  put('modeHint', hints[mode] + rescue + (fields.standby_eco.checked ? ' 待机时 CPU 动态降频至 40–80 MHz。' : ' CPU 保持 160 MHz。'));
-  put('namePreview', (mode & 1 ? '开机热点 ' : '临时热点 ') + next + ' · ' + new TextEncoder().encode(next).length + '/32 字节');
+  put(
+    'modeHint',
+    hints[mode] +
+      rescue +
+      (fields.standby_eco.checked ? ' 待机时 CPU 动态降频至 40–80 MHz。' : ' CPU 保持 160 MHz。'),
+  );
+  put(
+    'namePreview',
+    (mode & 1 ? '开机热点 ' : '临时热点 ') +
+      next +
+      ' · ' +
+      new TextEncoder().encode(next).length +
+      '/32 字节',
+  );
 }
 $('network').oninput = renderNetworkName;
 $('network').onchange = renderNetworkName;

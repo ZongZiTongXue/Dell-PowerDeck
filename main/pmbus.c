@@ -187,6 +187,8 @@ static bool sample_word(pmbus_data_t *d, int index, uint8_t reg, float offset)
     if (read_word(reg, &w) != ESP_OK) return false;
     d->raw_mask |= 1U << index;
     d->raw[index] = w;
+    // Keep the unsupported-register sentinel in diagnostics, never use it as a cold sensor.
+    if (index >= TEMP1 && index <= TEMP3 && w == 0xffff) return false;
     if (index != VOUT) d->val[index] = linear11(w) - offset;
     return true;
 }

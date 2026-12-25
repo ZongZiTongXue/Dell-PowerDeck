@@ -11,6 +11,15 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on);
 /* Reset condition timers / one-shot guards after the task list changed. */
 void sched_notify_tasks_changed(void);
 
+// Caller holds settings_lock for these operations. Manual override lasts one output session.
+typedef struct {
+    int sent; // -1 = no acknowledged command in this session
+    bool manual, rule, failed, no_sensor;
+} fan_status_t;
+fan_status_t sched_fan_status(void);
+esp_err_t sched_fan_manual(uint8_t percent);
+void sched_fan_resume(void);
+
 /* Countdown auto-shutdown (thread safe: web handler may call these) */
 void sched_countdown_set(uint32_t seconds);
 void sched_countdown_cancel(void);

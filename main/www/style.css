@@ -269,9 +269,7 @@ nav button:not(.active):hover:not(:disabled) {
   color: white;
   background: #ffffff0d;
 }
-nav button:nth-child(4) {
-  margin-top: 17px;
-}
+
 footer {
   margin-top: auto;
   border-top: 1px solid #ffffff20;
@@ -789,7 +787,7 @@ th:last-child {
   }
 }
 #alarm.faultBlink,
-dialog.danger h2 {
+dialog[data-tone='fault'] h2 {
   animation: faultBlink 900ms steps(2, end) infinite;
 }
 .authorLine {
@@ -801,7 +799,7 @@ dialog.danger h2 {
 }
 @media (prefers-reduced-motion: reduce) {
   #alarm.faultBlink,
-  dialog.danger h2 {
+  dialog[data-tone='fault'] h2 {
     animation: none;
   }
 }
@@ -890,20 +888,7 @@ dialog p {
 dialog .row {
   justify-content: end;
 }
-#toast {
-  position: fixed;
-  bottom: 40px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: #1b2c47;
-  color: white;
-  border-radius: 12px;
-  padding: 12px 22px;
-  z-index: 10;
-  min-width: 190px;
-  text-align: center;
-  box-shadow: 0 5px 25px #0e1e3433;
-}
+
 [hidden] {
   display: none !important;
 }
@@ -957,7 +942,7 @@ dialog .row {
   }
   nav {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(8, minmax(0, 1fr));
     gap: 0;
   }
   nav button {
@@ -1079,6 +1064,9 @@ dialog .row {
     padding: 5px 0;
     min-height: 28px;
     gap: 3px;
+  }
+  #signals .kv:last-child {
+    grid-column: 1 / -1;
   }
   #signals .kv:nth-child(even) {
     justify-content: end;
@@ -1409,14 +1397,39 @@ label {
   text-align: center;
   font-size: 12px;
 }
-.radioStats span + span { border-left: 1px solid var(--edge); }
-.radioStats b { display: block; color: var(--ink); font-size: 14px; margin-top: 4px; }
-#network { gap: 12px; }
-#network > p { margin: 0; }
-#network .modeHint { background: var(--pale); color: var(--ink); padding: 10px 12px; border-radius: 9px; }
-#network .choice { white-space: normal; text-align: left; }
-#network .choice:after { flex-shrink: 0; }
-@media (max-width: 480px) { .radioStats b { font-size: 12px; } }
+.radioStats span + span {
+  border-left: 1px solid var(--edge);
+}
+.radioStats b {
+  display: block;
+  color: var(--ink);
+  font-size: 14px;
+  margin-top: 4px;
+}
+#network {
+  gap: 12px;
+}
+#network > p {
+  margin: 0;
+}
+#network .modeHint {
+  background: var(--pale);
+  color: var(--ink);
+  padding: 10px 12px;
+  border-radius: 9px;
+}
+#network .choice {
+  white-space: normal;
+  text-align: left;
+}
+#network .choice:after {
+  flex-shrink: 0;
+}
+@media (max-width: 480px) {
+  .radioStats b {
+    font-size: 12px;
+  }
+}
 #lightValue {
   color: var(--blue);
 }
@@ -1800,6 +1813,349 @@ label {
   stroke-width: 1;
 }
 
-.badge.warn { color: #a66a00; background: #fff0c2; }
-.badge.bad::before { content: "!"; font-weight: 800; margin-right: 5px; }
-.badge.warn::before { content: "△"; font-weight: 800; margin-right: 5px; }
+.badge.warn {
+  color: #a66a00;
+  background: #fff0c2;
+}
+.badge.bad::before {
+  content: '!';
+  font-weight: 800;
+  margin-right: 5px;
+}
+.badge.warn::before {
+  content: '△';
+  font-weight: 800;
+  margin-right: 5px;
+}
+
+/* Device time, thermal controls and notifications */
+.deviceClock {
+  min-height: 32px;
+  gap: 7px;
+  padding: 0 8px;
+  border: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.deviceClock svg {
+  width: 16px;
+  height: 16px;
+}
+.coolGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(270px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.coolSide {
+  display: grid;
+  gap: 18px;
+}
+.coolSide .text,
+.fan-panel .text {
+  margin: 10px 0 -6px auto;
+}
+.rpm {
+  margin: 6px 0 18px;
+  color: var(--muted);
+}
+.rpm b {
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 36px;
+  letter-spacing: -1px;
+  margin-right: 4px;
+}
+.strategy {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--bg);
+}
+.strategy label {
+  position: relative;
+  cursor: pointer;
+}
+.strategy input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  min-height: 0;
+  height: 100%;
+  cursor: pointer;
+}
+.strategy span {
+  display: block;
+  text-align: center;
+  padding: 10px 0;
+  font-weight: 600;
+  border-radius: 9px;
+  color: var(--muted);
+}
+.strategy input:checked + span {
+  color: var(--blue);
+  background: var(--paper);
+  box-shadow: 0 2px 7px #15264215;
+}
+.strategy input:focus-visible + span {
+  outline: 2px solid var(--blue);
+}
+#fixedBlock {
+  display: grid;
+  grid-template-columns: 126px 1fr;
+  gap: 18px;
+  align-items: end;
+}
+#curveBlock label {
+  width: min(52%, 200px);
+}
+.estimate {
+  text-align: right;
+  color: var(--muted);
+}
+.estimate b {
+  color: var(--green);
+  display: block;
+  font-size: 16px;
+  margin-top: 6px;
+}
+#curvePlot {
+  width: 100%;
+  height: 228px;
+  display: block;
+  margin: 12px 0;
+  color: var(--blue);
+  touch-action: none;
+  user-select: none;
+}
+#curvePlot text {
+  fill: var(--muted);
+  font-size: 11px;
+}
+#curvePlot [data-knot] {
+  cursor: grab;
+}
+#curvePlot [data-knot]:hover {
+  fill: currentColor;
+  fill-opacity: 0.13;
+}
+#pointInputs {
+  display: grid;
+  grid-template-columns: 22px repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+}
+#pointInputs input {
+  text-align: center;
+  padding: 4px 0;
+  font-weight: 600;
+  color: var(--ink);
+  appearance: textfield;
+}
+#pointInputs input::-webkit-inner-spin-button {
+  appearance: none;
+}
+#curveBlock > .row:last-child {
+  color: var(--muted);
+  margin-top: 6px;
+}
+#resetCurve {
+  margin: 0;
+  padding: 0;
+}
+.ruleHint {
+  border-radius: 10px;
+  background: var(--pale);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.75;
+  padding: 12px 14px;
+}
+.ruleHint.invalid {
+  color: var(--red);
+}
+.saveCool {
+  justify-content: flex-end;
+}
+#clock {
+  color: var(--blue);
+}
+#modal {
+  border: 1px solid var(--edge);
+  color: var(--ink);
+  padding: 24px;
+  border-radius: 22px;
+}
+#modal .modalHead {
+  justify-content: flex-start;
+  gap: 14px;
+}
+#modal .tag {
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: var(--pale);
+  color: var(--blue);
+}
+#modal .tag svg {
+  width: 23px;
+  height: 23px;
+}
+#modal h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#modal #message {
+  font-size: 14px;
+  line-height: 1.8;
+  margin: 18px 0 22px;
+  overflow-wrap: anywhere;
+}
+#modal[data-tone='warning'] .tag {
+  color: #995c04;
+  background: #fff0c9;
+}
+#modal:is(.danger, [data-tone='fault'], [data-tone='error']) .tag {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, var(--paper));
+}
+#modal .row:last-child {
+  border-top: 1px solid var(--edge);
+  padding-top: 18px;
+}
+#modal button {
+  min-width: 84px;
+}
+#toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: fixed;
+  bottom: 32px;
+  left: calc(50% + var(--side) / 2);
+  transform: translateX(-50%);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 16px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--edge);
+  z-index: 20;
+  width: max-content;
+  max-width: min(440px, 92vw);
+  box-shadow: 0 10px 38px #0719332b;
+  animation: toastIn 0.2s ease-out both;
+}
+#toast.leaving {
+  animation: toastOut 0.19s ease-in both;
+}
+#toastIcon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--mint);
+  color: var(--green);
+}
+#toast.info #toastIcon {
+  background: var(--pale);
+  color: var(--blue);
+}
+#toast.warn #toastIcon {
+  background: #fff0c9;
+  color: #995c04;
+}
+#toastText {
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+#hideToast {
+  border: 0;
+  min-height: 32px;
+  padding: 6px;
+  color: var(--muted);
+  flex: none;
+}
+#hideToast svg {
+  width: 16px;
+  height: 16px;
+}
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px);
+  }
+}
+@keyframes toastOut {
+  to {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #toast,
+  #toast.leaving {
+    animation: none;
+  }
+}
+@media (max-width: 950px) {
+  #toast {
+    bottom: calc(82px + env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 820px) {
+  .coolGrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 13px;
+  }
+}
+@media (max-width: 560px) {
+  .deviceClock {
+    padding: 0 3px;
+    font-size: 12px;
+  }
+  .deviceClock i,
+  header #demo {
+    display: none;
+  }
+  #curvePlot {
+    height: 168px;
+  }
+  #coolForm {
+    gap: 10px;
+  }
+  #pointInputs {
+    gap: 4px;
+    grid-template-columns: 18px repeat(5, minmax(0, 1fr));
+  }
+  .estimate b {
+    font-size: 13px;
+  }
+  #curveBlock .choice {
+    font-size: 12px;
+    padding-left: 7px;
+  }
+  #coolState,
+  .strategy span {
+    font-size: 12px;
+  }
+  #curveBlock small {
+    font-size: 11px;
+  }
+  #modal {
+    padding: 20px;
+  }
+}
+@media (max-width: 370px) {
+  header .mobile {
+    font-size: 14px;
+  }
+  .deviceClock {
+    font-size: 11px;
+  }
+}

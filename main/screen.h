@@ -14,10 +14,11 @@ typedef struct {
     uint8_t page, hold, progress;
     boot_phase_t boot;
     uint8_t saver;
-    uint32_t idle_ms;
+    uint32_t idle_ms, output_seconds, limit_seconds;
     uint32_t elapsed, alarm;
     char sta_ip[16], ap_ip[16], ssid[33];
 } screen_t;
 
+void screen_duration(char out[24], uint32_t seconds);
 uint8_t screen_step(const screen_t *s, int dir);
 void screen_draw(u8g2_t *g, const screen_t *s);

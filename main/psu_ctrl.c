@@ -19,6 +19,23 @@ static uint32_t s_state_ms; /* time of entering the current state */
 static atomic_bool limit_reached;
 static atomic_uint remaining_seconds;
 static int64_t on_since;
+static atomic_uint session_seconds = UINT32_MAX;
+
+uint32_t psu_output_seconds(void) { return session_seconds; }
+
+void psu_finish_startup(void)
+{
+    // The short Loading self-test is not a user output session.
+    if (s_state != PSU_STATE_ON) session_seconds = UINT32_MAX;
+}
+
+static void update_session(void)
+{
+    if (s_state == PSU_STATE_ON) {
+        uint32_t seconds = (uint32_t)((esp_timer_get_time() - on_since) / 1000000);
+        if (seconds != session_seconds) session_seconds = seconds;
+    }
+}
 static atomic_bool s_alert;     /* sticky PS_INT_L alert                */
 static atomic_bool s_int_event; /* set by falling-edge ISR / tick       */
 static bool s_int_prev_low;
@@ -154,6 +171,7 @@ static void outputs_start(void)
 
 static void outputs_stop(void)
 {
+    update_session();
     gpio_set_level(PIN_PS_ON, 0);
     vTaskDelay(pdMS_TO_TICKS(PSU_STOP_STEP_MS));
     gpio_set_level(PIN_PS_KILL, 0);
@@ -341,8 +359,9 @@ void psu_ctrl_tick(void)
             fault_enter(PSU_FAULT_AC_LOST);
         } else if (pg) {
             uint32_t took = now - s_state_ms;
-            s_state = PSU_STATE_ON;
             on_since = esp_timer_get_time();
+            session_seconds = 0;
+            s_state = PSU_STATE_ON;
             limit_reached = false;
             s_state_ms = now;
             ESP_LOGI(TAG, "PWR_OK high -> PSU ON (%lu ms after request)", (unsigned long)took);
@@ -350,6 +369,7 @@ void psu_ctrl_tick(void)
             fault_enter(PSU_FAULT_START_TIMEOUT);
         }
     } else if (s_state == PSU_STATE_ON) {
+        update_session();
         if (!ac) {
             fault_enter(PSU_FAULT_AC_LOST);
         } else if (!pg) {

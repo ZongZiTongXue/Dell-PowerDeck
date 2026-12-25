@@ -11,10 +11,10 @@ calls=[]
 broken=False
 signed_in=False
 state={'slot':'ota_0','state':'OFF','fw':'1.9.9','slot_size':0x1e0000,'style':0,'ac_ok':True,'pmbus_online':True,'pout':None,'vout':None,'oled':True,'uptime':42,'alarm_code':0,'energy':100.25,'energy_ah':8.25}
-config={'style':0,'start_page':0,'cycle_s':0,'dim_s':120,'saver_mode':1,'saver_s':300,'max_minutes':0,'hold_ms':2000,'click':0,'double_click':2,'triple_click':1,'suffix_len':4,'pages':[0,7,6,10,2,1,3,5,4,8,9],'scroll_speed':24,'address':88,'profile':1,'rated_w':0,'extended':0,'self_test':0,'linear_offset':0,'temp3_offset':0}
+config={'style':0,'start_page':0,'cycle_s':0,'dim_s':120,'saver_mode':1,'saver_s':300,'max_minutes':0,'hold_ms':2000,'click':0,'double_click':2,'triple_click':1,'suffix_len':4,'pages':[0,7,6,11,10,2,1,3,5,4,8,9],'scroll_speed':24,'address':88,'profile':1,'rated_w':0,'extended':0,'self_test':0,'linear_offset':0,'temp3_offset':0}
 settings={'ap_enabled':True,'ap_ssid':'Deck','brightness':75,'auto_power_on':False,'sta_pass_set':'yes'}
 cal={k:0 for k in ['vout','iout','vin','iin','pout','pin','temp1','temp2']}
-responses={'fan':{},'status':state,'deck':config,'settings':settings,'cal':cal,'tasks':{'period':[],'condition':[]}}
+responses={'cooling':{},'fan':{},'status':state,'deck':config,'settings':settings,'cal':cal,'tasks':{'period':[],'condition':[]}}
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
 import mimetypes,json
@@ -96,7 +96,7 @@ with sync_playwright() as pw:
     state.update(state='OFF',pwr_ok=False,fan_mode='d495',fan_config=None,fan=3500)
     page.wait_for_function("d.fan_mode==='d495'")
     page.locator('#fanWrite').click();page.wait_for_selector('#modal[open]');assert '待机' in page.locator('#message').text_content()
-    page.locator('#confirm').click(); assert not any(key=='fan' for key,data in calls)
+    page.locator('#confirm').click();page.wait_for_selector('#modal',state='hidden');assert not any(key=='fan' for key,data in calls)
     state.update(state='ON',pwr_ok=True);page.wait_for_function("d.state==='ON'")
     assert not config['extended'] and 'D495E-S1' in page.locator('#fanNote').text_content()
     page.locator('#fanForm input[type=number]').fill('72');page.wait_for_function("document.querySelector('#fanSlider').value==='72'");assert page.locator('#fanSlider').input_value()=='72'
@@ -105,6 +105,15 @@ with sync_playwright() as pw:
     assert calls[-1]==('fan',{'percent':72}) and '3500 RPM' in page.locator('#fanSpeed').text_content()
     page.wait_for_selector('#toast',state='hidden')
     page.locator('.fan-panel').screenshot(path='docs/previews/fan.png')
+    state.update(output_seconds=93784,clock_ready=True,sta_connected=True,time=1704067200)
+    page.wait_for_function('d.output_seconds===93784')
+    assert '1d 02h 03m 04s' in page.locator('#signals').text_content()
+    assert page.locator('#deviceTime').text_content()=='08:00:00'
+    page.locator('nav [data-go=cooling]').click();page.locator('#coolForm [name=mode][value="2"]').check()
+    page.locator('#coolForm button.primary').click();page.locator('#confirm').click()
+    page.wait_for_function('net.cooling?.mode===2')
+    assert calls[-1]==('cooling',{'mode':2,'source':0,'fixed':60,'temp':[30,40,50,60,70],'speed':[35,45,60,80,100]})
+    page.locator('nav [data-go=overview]').click()
     state.update(fan_mode='rpm');page.wait_for_function("d.fan_mode==='rpm'");page.locator('#fanWrite').click()
     assert 'RPM' in page.locator('#message').text_content();page.locator('#confirm').click();assert len([k for k,_ in calls if k=='fan'])==1
     state.update(state='OFF',pwr_ok=False)

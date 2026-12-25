@@ -27,10 +27,11 @@ typedef int esp_err_t, nvs_handle_t, SemaphoreHandle_t;
 static struct {
     size_t size;
     uint8_t buf[512];
-} mem[4];
+} mem[5];
 static bool fail_write;
 static int key_index(const char *name)
 {
+    if (!strcmp(name, "cooling")) return 4;
     if (!strcmp(name, "cfg")) return 0;
     if (!strcmp(name, "cal")) return 1;
     if (!strcmp(name, "pages")) return 3;
@@ -70,6 +71,23 @@ static int nvs_erase_all(int h)
 int main(void)
 {
     settings_init();
+    assert(cooling_get()->mode == COOL_AUTO);
+    cooling_t curve = *cooling_get();
+    curve.mode = COOL_CURVE;
+    assert(cooling_save(&curve));
+    settings_init();
+    assert(cooling_get()->mode == COOL_CURVE);
+    curve.temp[2] = curve.temp[1];
+    assert(!cooling_save(&curve));
+    curve = *cooling_get();
+    curve.speed[3] = 1;
+    assert(!cooling_save(&curve));
+    curve = *cooling_get();
+    curve.fixed = 101;
+    assert(!cooling_save(&curve));
+    mem[4].buf[0] = 0xff;
+    settings_init();
+    assert(cooling_get()->mode == COOL_AUTO);
     assert(deck_get().profile == PROFILE_AUTO && !deck_get().self_test);
     assert(!strcmp(settings_get()->ap_ssid, "Dell-PowerDeck"));
     assert(settings_get()->ap_enabled && !settings_get()->wifi_enabled);
@@ -99,6 +117,11 @@ int main(void)
     assert(page_order_save(pages));
     settings_init();
     assert(page_order_get().ids[1] == PAGE_INPUT);
+    uint8_t previous_order[] = {0, 6, 7, 10, 2, 1, 3, 5, 4, 8, 9};
+    nvs_set_blob(1, "pages", previous_order, sizeof previous_order);
+    settings_init();
+    pages = page_order_get();
+    assert(!memcmp(pages.ids, previous_order, sizeof previous_order) && pages.ids[11] == PAGE_SESSION);
     memset(mem, 0, sizeof mem);
     app_settings_t old = {.magic = 0x44343935,
                           .version = 2,

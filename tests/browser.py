@@ -15,18 +15,56 @@ with sync_playwright() as pw:
     print(page.locator('body').inner_text()[:460]);assert not errors
     for width in [1440,390,320,768,1024]:
         page.set_viewport_size({'width':width,'height':1000 if width>1000 else 844})
-        for tab in ['overview','display','automation','diagnostics','settings','about','firmware']:
+        for tab in ['overview','display','cooling','automation','diagnostics','settings','about','firmware']:
             page.locator(f'nav [data-go={tab}]').click();page.mouse.move(0,0); page.wait_for_timeout(190)
             if width in (1440,390) and tab in ('overview','display','about','settings','automation'):
                 page.screenshot(path=f'docs/previews/{tab}-{width}.png',full_page=False)
             overflow=page.evaluate('document.body.scrollWidth-innerWidth');
             if overflow: print('Overflow',width,tab,overflow)
             assert not overflow and not errors
+    assert page.evaluate('[0,42,60,3600,93784].map(duration)')==['0s','42s','1m 00s','1h 00m 00s','1d 02h 03m 04s']
+    assert '本次输出时长' in page.locator('#signals').text_content()
+    page.locator('nav [data-go=cooling]').click()
+    page.locator('#coolForm [name=mode][value="2"]').check()
+    page.wait_for_timeout(300)
+    assert '49%' in page.locator('#curveEstimate').text_content()
+    for width in [1440,390,320,768,1024]:
+        page.set_viewport_size({'width':width,'height':1000 if width>1000 else 844})
+        page.wait_for_timeout(240)
+        assert not page.evaluate('document.body.scrollWidth-innerWidth') and not errors
+        if width in (1440,390):page.screenshot(path=f'docs/previews/cooling-{width}.png')
+    knot=page.locator('[data-knot="2"]').bounding_box()
+    x,y=knot['x']+14,knot['y']+14
+    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+8,y-12,steps=4);page.mouse.up()
+    assert int(page.locator('[name=speed2]').input_value())>60
+    page.locator('#resetCurve').click()
+    page.locator('#coolForm [name=temp2]').fill('40');page.locator('#coolForm button.primary').click()
+    assert '检查' in page.locator('#message').text_content();page.locator('#confirm').click();page.wait_for_selector('#modal',state='hidden')
+    page.locator('#coolForm [name=temp2]').fill('50');page.locator('#coolForm button.primary').click()
+    page.wait_for_function('document.querySelector("#modalTitle").textContent.includes("温控曲线")')
+    page.locator('#confirm').click();page.wait_for_function('mock.settings.cooling?.mode===2 && d.fan_sent===49')
+    page.locator('#coolForm [name=mode][value="1"]').check();page.locator('#coolForm [name=fixed]').fill('67')
+    page.locator('#coolForm button.primary').click();page.locator('#confirm').click()
+    page.wait_for_function('d.fan_sent===67')
+    page.locator('#addBoost').click()
+    assert page.evaluate('values("condition").action===1 && values("condition").threshold===200 && values("condition").minutes===0')
+    page.locator('#condition button').click();page.locator('#confirm').click()
+    page.wait_for_function('mock.tasks.condition[0]?.fan_percent===75 && d.fan_rule && d.fan_sent===75')
+    page.evaluate('sampleData.pout=199;refresh()');page.wait_for_function('!d.fan_rule && d.fan_sent===67')
+    page.evaluate('sampleData.pout=200;refresh()');page.wait_for_function('d.fan_rule && d.fan_sent===75')
+    page.locator('[name=domain] + .choice').click();page.locator('#choices [role=option]').filter(has_text='温度').click()
+    page.locator('[name=quantity] + .choice').click();page.locator('#choices [role=option]').filter(has_text='T3').click()
+    assert page.evaluate('values("condition").quantity===3 && values("condition").domain===2')
+    page.locator('[name=action] + .choice').click();page.locator('#choices [role=option]').filter(has_text='关机').click()
+    page.evaluate('sampleData.clock_ready=false;refresh()');page.wait_for_function('!timeReady()')
+    assert page.locator('#period button').is_disabled() and '暂停' in page.locator('#clock').text_content()
+    page.evaluate('sampleData.clock_ready=true;refresh()');page.wait_for_function('timeReady()')
+    assert len(page.locator('#deviceTime').text_content())==8
     page.locator('nav [data-go=display]').click()
     assert page.locator('#styles label').count()==6
-    for i in range(11):
+    for i in range(12):
         page.locator('#nextPreview').click()
-        assert page.evaluate('previewPage.selectedIndex')==(i+1)%11
+        assert page.evaluate('previewPage.selectedIndex')==(i+1)%12
         assert page.evaluate('''all('#styles canvas').every((c,i)=>{const raw=sample(i,+previewPage.value),pixels=c.getContext('2d').getImageData(0,0,128,64).data;
             for(let y=0;y<64;y++)for(let x=0;x<128;x++)if(!!(raw[x+128*(y>>3)]&(1<<(y%8)))!==(pixels[4*(128*y+x)]>3))return false;return true;})''')
     page.locator('#prevPreview').click(); assert page.evaluate('previewPage.value')=='9'
@@ -78,11 +116,12 @@ with sync_playwright() as pw:
     assert page.locator('#confirm').evaluate('b=>getComputedStyle(b).backgroundColor')=='rgb(188, 54, 71)'
     page.locator('#confirm').click();page.wait_for_function("document.querySelector('#modal').classList.contains('closing')")
     page.wait_for_selector('#state.standby')
+    assert '上次输出时长' in page.locator('#signals').text_content()
     page.evaluate('sampleData.alarm="电源过温";sampleData.alarm_id="P201";sampleData.alarm_hint="请检查风道和风扇";sampleData.alarm_code=4;refresh()');page.wait_for_selector('#modal[open]');assert page.locator('#modalTitle').text_content()=='P201 · 电源过温'
     page.evaluate('Object.assign(sampleData,{state:"FAULT",alarm:"AC 输入异常",alarm_id:"E003",alarm_code:65539,alarm_hint:"请检查交流供电"});refresh()')
     page.wait_for_function('document.querySelector("#modalTitle").textContent.includes("E003")'); assert '输出已关断' in page.locator('#message').text_content();page.locator('#confirm').click();page.wait_for_selector('#diagnostics:visible');assert 'E003' in page.locator('#faultDetail').text_content()
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='未知错误').click();page.locator('#tryAlarm').click();page.wait_for_selector('#modal[open]');assert '未知错误' in page.locator('#modalTitle').text_content();page.locator('#confirm').click()
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='恢复正常').click();page.locator('#tryAlarm').click();page.wait_for_function('!d.alarm_code')
     assert not errors
-    print('PASS 35 layouts, 66 OLED previews, chip test, demo style, tasks, power and alarm')
+    print('PASS 40 layouts + curve dragging, validation, strategies, power rule, T3 and clock, 72 OLED previews, chip test, demo style, tasks, power and alarm')
     browser.close()

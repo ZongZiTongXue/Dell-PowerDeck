@@ -25,6 +25,97 @@ static volatile bool s_cd_active;
 static volatile uint32_t s_cd_remaining;
 static portMUX_TYPE s_cd_mux = portMUX_INITIALIZER_UNLOCKED;
 
+static fan_status_t fan = {.sent = -1};
+static bool release_pending;
+static uint32_t retry_at;
+static int manual_target;
+static int last_rule = -1;
+
+fan_status_t sched_fan_status(void) { return fan; }
+
+static esp_err_t send_target(int target)
+{
+    esp_err_t err = pmbus_write_fan_percent((uint8_t)target);
+    fan.failed = err != ESP_OK;
+    if (!fan.failed) {
+        fan.sent = target;
+        release_pending = target > 0;
+    }
+    return err;
+}
+
+esp_err_t sched_fan_manual(uint8_t percent)
+{
+    if (fan.rule) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = send_target(percent);
+    if (err == ESP_OK) {
+        manual_target = percent;
+        fan.manual = true;
+        fan.no_sensor = false;
+    }
+    return err;
+}
+
+void sched_fan_resume(void)
+{
+    fan.manual = false;
+    fan.failed = false;
+    fan.sent = -1;
+}
+
+static int curve_percent(const cooling_t *c, const pmbus_data_t *pm)
+{
+    float t = NAN;
+    for (int i = 0; i < 3; i++) {
+        if (c->source && c->source != i + 1) continue;
+        float v = pm->val[TEMP1 + i];
+        if (isfinite(v) && (!isfinite(t) || v > t)) t = v;
+    }
+    if (!isfinite(t)) return -1;
+    if (t <= c->temp[0]) return c->speed[0];
+    for (int i = 1; i < COOL_POINTS; ++i) {
+        if (t > c->temp[i]) continue;
+        float f = (t - c->temp[i-1]) / (c->temp[i] - c->temp[i-1]);
+        return (int)lroundf(c->speed[i-1] + f * (c->speed[i] - c->speed[i-1]));
+    }
+    return c->speed[COOL_POINTS - 1];
+}
+
+// Resolve all matched rules once. Removing a rule restores the underlying policy.
+static void fan_tick(uint32_t now, const pmbus_data_t *pm, bool on, int rule)
+{
+    if (!on) {
+        fan = (fan_status_t){.sent = -1};
+        last_rule = -1;
+        return;
+    }
+    if (!pm || !pm->online || !psu_ctrl_pwr_ok() || psu_maintenance()) {
+        fan.sent = -1; // re-apply after bus recovery
+        fan.rule = false;
+        fan.no_sensor = false;
+        return;
+    }
+    const cooling_t *c = cooling_get();
+    bool curve = !fan.manual && c->mode == COOL_CURVE;
+    int target = fan.manual ? manual_target : curve ? curve_percent(c, pm) :
+                 c->mode == COOL_FIXED ? c->fixed : 0;
+    fan.no_sensor = target < 0;
+    fan.rule = rule >= 0;
+    if (fan.no_sensor || rule == 0) target = 0;
+    else if (rule > target) target = rule;
+    // Do not touch an automatic PSU until we need to return a previous override.
+    if (!target && !release_pending && !fan.manual && rule < 0) {
+        fan.failed = false;
+        last_rule = rule;
+        return;
+    }
+    if (fan.failed && (int32_t)(now - retry_at) < 0) return;
+    if (!fan.failed && (target == fan.sent ||
+        (curve && rule == last_rule && target > 0 && target == fan.sent - 1))) return;
+    if (send_target(target) == ESP_OK) last_rule = rule;
+    else retry_at = now + 5000u;
+}
+
 void sched_init(void)
 {
     memset(s_period_last_min, 0, sizeof(s_period_last_min));
@@ -117,6 +208,16 @@ static float condition_value(const cond_task_t *ct, const pmbus_data_t *pm)
 
 void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
 {
+    // A short off/on sequence may fit between two 1 Hz automation ticks.
+    static bool was_on;
+    if (!psu_on && was_on && settings_lock()) {
+        fan_tick(now_ms, NULL, false, -1);
+        memset(s_cond_since_ms, 0, sizeof s_cond_since_ms);
+        memset(s_cond_fired, 0, sizeof s_cond_fired);
+        settings_unlock();
+        was_on = false;
+    }
+    if (psu_on) was_on = true;
     uint32_t elapsed = (now_ms - s_last_ms) / 1000u;
     if (!elapsed) return;
     s_last_ms += elapsed * 1000u;
@@ -152,6 +253,7 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
         memset(s_cond_fired, 0, sizeof(s_cond_fired));
     }
     /* ---------- condition tasks ---------- */
+    int rule = -1;
     if (psu_on && pm && pm->online) {
         for (int i = 0; i < MAX_COND_TASKS; i++) {
             app_settings_t *cfg = settings_get();
@@ -169,32 +271,22 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
             float v = condition_value(ct, pm);
             bool met =
                 isfinite(v) && ((ct->compare == CCMP_GE) ? (v >= ct->threshold) : (v <= ct->threshold));
-            if (ct->action == CACTION_FAN) {
-                if (met && !s_cond_fired[i]) {
-                    esp_err_t fan_err = pmbus_write_fan_percent(ct->fan_percent);
-                    s_cond_fired[i] = fan_err == ESP_OK;
-                    ESP_LOGI(TAG, "condition task #%lu fan %.2f -> %u%% (%s)", (unsigned long)ct->id, v,
-                             (unsigned)ct->fan_percent, esp_err_to_name(fan_err));
-                } else if (!met && s_cond_fired[i]) {
-                    esp_err_t fan_err = pmbus_write_fan_percent(0);
-                    s_cond_fired[i] = false;
-                    ESP_LOGI(TAG, "condition task #%lu cleared -> system fan auto (%s)",
-                             (unsigned long)ct->id, esp_err_to_name(fan_err));
-                }
-                continue;
-            }
             if (!met) {
                 s_cond_since_ms[i] = 0;
                 s_cond_fired[i] = false;
                 continue;
             }
-            if (s_cond_fired[i]) continue;
+            if (s_cond_fired[i] && ct->action == CACTION_SHUTDOWN) continue;
             if (s_cond_since_ms[i] == 0) {
                 s_cond_since_ms[i] = now_ms;
                 ESP_LOGI(TAG, "condition task #%lu satisfied (%.2f, sustained timer started)",
                          (unsigned long)ct->id, v);
             }
             if ((now_ms - s_cond_since_ms[i]) >= (uint32_t)ct->minutes * 60000u) {
+                if (ct->action == CACTION_FAN) {
+                    if (ct->fan_percent > rule) rule = ct->fan_percent;
+                    continue;
+                }
                 s_cond_fired[i] = true;
                 ESP_LOGI(TAG, "condition task #%lu held for %u min -> power OFF", (unsigned long)ct->id,
                          (unsigned)ct->minutes);
@@ -205,6 +297,8 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
         memset(s_cond_since_ms, 0, sizeof(s_cond_since_ms));
         memset(s_cond_fired, 0, sizeof(s_cond_fired));
     }
+
+    fan_tick(now_ms, pm, psu_on, rule);
 
     if (time_valid && !psu_maintenance()) {
         app_settings_t *cfg = settings_get();

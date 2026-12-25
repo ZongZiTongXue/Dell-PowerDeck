@@ -11,12 +11,12 @@ subprocess.run([os.environ.get('ZIG','zig'),'cc','-O1','-ffunction-sections','-f
 subprocess.run([exe],check=True)
 styles=['split','meter','window','pixel','matrix','flow']
 # Page IDs are stable across firmware releases. Display order is independent.
-pages=['home','energy','thermal','status','id','net','input','output','system','about','voltage']
-order=[0,7,6,10,2,1,3,5,4,8,9]
+pages=['home','energy','thermal','status','id','net','input','output','system','about','voltage','session']
+order=[0,7,6,11,10,2,1,3,5,4,8,9]
 faults=['E003','E001','E002','E004','E005','W002','W001','P100','P401','P301','P500','P700','E999']
 faults[0]='fault'
 frames={}
-for name in [s+'-'+p for s in styles for p in pages]+['warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]:
+for name in [s+'-'+p for s in styles for p in pages]+['warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(72)]:
     raw=Path('build/'+name+'.oled').read_bytes()
     im=Image.new('RGB',(128,64),'#03070d')
     for y in range(64):
@@ -38,8 +38,11 @@ def sheet(names,filename,cols=3,scale=3):
 sheet([s+'-home' for s in styles]+['window-input','window-output','window-thermal','matrix-energy','flow-voltage','meter-status','split-id','pixel-net','window-system','window-about','hold','warning','fault','estimated','offline'],'oled')
 sheet([s+'-'+pages[p] for p in order for s in styles],'oled-pages',6,2)
 sheet(['boot','waiting','hold-output','passed','reset','release','nonlinear','meter-voltage','window-voltage'],'startup')
-sheet(['sleep0','sleep1','sleep2','sleep3'],'saver',2)
+animation = [frames['sleep-step'+str(i)].resize((512,256),Image.Resampling.NEAREST) for i in range(72)]
+animation[0].save('docs/previews/sleep.gif',save_all=True,append_images=animation[1:],duration=800,loop=0)
+sheet(['sleep0','sleep1','sleep2','sleep3','sleep4','sleep5'],'saver',3)
 sheet(['loaded','idle','zero'],'voltage')
+sheet([s+'-session' for s in styles],'session')
 sheet(['meter-status','window-status','flow-status','meter-voltage','meter-home','fault'],'spacing',3,3)
 sheet(faults+['warning','hold'],'alarms')
 sheet(['window-'+pages[p] for p in order]+['hold'],'power-exe',3,3)

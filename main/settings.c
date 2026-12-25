@@ -42,6 +42,7 @@ static void set_defaults(app_settings_t *c)
     c->next_task_id = 1;
 }
 
+static void cooling_load(void);
 static void page_order_load(void);
 void settings_init(void)
 {
@@ -92,6 +93,7 @@ void settings_init(void)
 
     deck_load(loaded);
     page_order_load();
+    cooling_load();
     /* sanity clamps in case of corrupted blob */
     if (s_cfg.period_count > MAX_PERIOD_TASKS) s_cfg.period_count = MAX_PERIOD_TASKS;
     if (s_cfg.cond_count > MAX_COND_TASKS) s_cfg.cond_count = MAX_COND_TASKS;
@@ -115,6 +117,41 @@ static bool save_blob(const char *key, const void *data, size_t length)
     }
     if (err != ESP_OK) ESP_LOGE(TAG, "save %s failed: %s", key, esp_err_to_name(err));
     return err == ESP_OK;
+}
+
+static cooling_t cooling;
+const cooling_t *cooling_get(void) { return &cooling; }
+
+bool cooling_valid(const cooling_t *c)
+{
+    if (c->version != 1 || c->mode > COOL_CURVE || c->source > 3 || !c->fixed || c->fixed > 100)
+        return false;
+    for (int i = 0; i < COOL_POINTS; i++) {
+        if (c->temp[i] > 100 || !c->speed[i] || c->speed[i] > 100) return false;
+        if (i && (c->temp[i] <= c->temp[i - 1] || c->speed[i] < c->speed[i - 1])) return false;
+    }
+    return true;
+}
+
+static void cooling_load(void)
+{
+    nvs_handle_t h;
+    size_t size = sizeof cooling;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        esp_err_t result = nvs_get_blob(h, "cooling", &cooling, &size);
+        nvs_close(h);
+        if (result == ESP_OK && size == sizeof cooling && cooling_valid(&cooling)) return;
+    }
+    cooling = (cooling_t){.version = 1, .fixed = 60, .temp = {30, 40, 50, 60, 70},
+                          .speed = {35, 45, 60, 80, 100}};
+}
+
+bool cooling_save(const cooling_t *c)
+{
+    if (!cooling_valid(c)) return false;
+    if (memcmp(&cooling, c, sizeof cooling) && !save_blob("cooling", c, sizeof cooling)) return false;
+    cooling = *c;
+    return true;
 }
 
 bool settings_save(void)
@@ -282,6 +319,11 @@ static void page_order_load(void)
         esp_err_t result = nvs_get_blob(h, "pages", &pages, &n);
         nvs_close(h);
         if (result == ESP_OK && n == sizeof pages && valid_pages(pages)) return;
+        // An existing custom order keeps all its positions, including the home page.
+        if (result == ESP_OK && n == PAGE_SESSION) {
+            pages.ids[PAGE_SESSION] = PAGE_SESSION;
+            if (valid_pages(pages)) return;
+        }
     }
     pages = (page_order_t){.ids = DEFAULT_PAGE_ORDER};
 }

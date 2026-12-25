@@ -99,9 +99,15 @@ bool settings_lock(void)
 void settings_unlock(void)
 {
 }
+static cooling_t cool = {.fixed = 60, .temp = {30, 40, 50, 60, 70}, .speed = {35, 45, 60, 80, 100}};
+const cooling_t *cooling_get(void) { return &cool; }
+static int writes, command;
+static bool fail_fan;
 esp_err_t pmbus_write_fan_percent(uint8_t percent)
 {
-    (void)percent;
+    if (fail_fan) return ESP_ERR_INVALID_STATE;
+    writes++;
+    command = percent;
     return ESP_OK;
 }
 static struct tm date;
@@ -187,6 +193,8 @@ int main(void)
     advance(4999);
     assert(startup_step(&b, ms, false, true) == BOOT_DONE && b.cancelled && !b.ap_requested);
     off();
+    psu_finish_startup();
+    assert(psu_output_seconds() == UINT32_MAX);
     assert(psu_maintenance_begin());
     assert(!psu_ctrl_request_on());
     psu_ctrl_post_on();
@@ -215,6 +223,9 @@ int main(void)
     advance(60);
     advance(110);
     assert(psu_ctrl_state() == PSU_STATE_ON);
+    assert(psu_output_seconds() == 0);
+    advance(93784000);
+    assert(psu_output_seconds() == 93784);
     irq(NULL);
     advance(1);
     assert(psu_ctrl_alert() && psu_ctrl_take_int_event());
@@ -222,6 +233,7 @@ int main(void)
     advance(0);
     advance(110);
     assert(psu_ctrl_fault() == PSU_FAULT_PWR_OK_LOST);
+    assert(psu_output_seconds() == 93784);
     off();
     psu_ctrl_post_off();
     advance(1);
@@ -255,9 +267,76 @@ int main(void)
     psu_ctrl_clear_fault();
     assert(psu_ctrl_request_on());
     advance(100);
+    assert(psu_output_seconds() == 0);
     pmbus_data_t pm;
     telemetry_reset(&pm);
     pm.online = true;
+    // Real scheduler with a recording fan command. No writes on a fresh automatic PSU.
+    sched_tick(1000, &pm, true);
+    assert(!writes);
+    cool.mode = COOL_CURVE;
+    pm.val[TEMP1] = 35;
+    pm.val[TEMP2] = 55;
+    sched_tick(2000, &pm, true);
+    assert(writes == 1 && command == 70);
+    sched_tick(3000, &pm, true);
+    assert(writes == 1);
+    cool.source = 1;
+    sched_tick(4000, &pm, true);
+    assert(command == 40);
+    pm.val[TEMP1] = NAN;
+    sched_tick(5000, &pm, true);
+    assert(command == 0 && fan.no_sensor);
+    pm.val[TEMP1] = 80;
+    sched_tick(6000, &pm, true);
+    assert(command == 100);
+    pm.val[TEMP1] = 10;
+    sched_tick(7000, &pm, true);
+    assert(command == 35);
+    cool.mode = COOL_FIXED;
+    pm.val[POUT] = 250;
+    cfg.cond_count = 2;
+    cfg.cond_tasks[0] = (cond_task_t){.domain = CDOM_OUTPUT, .quantity = CQUANT_POWER, .enabled = true,
+                                      .action = CACTION_FAN, .fan_percent = 80, .threshold = 150};
+    cfg.cond_tasks[1] = cfg.cond_tasks[0];
+    cfg.cond_tasks[1].threshold = 200;
+    cfg.cond_tasks[1].fan_percent = 90;
+    sched_tick(8000, &pm, true);
+    assert(command == 90 && sched_fan_manual(30) != ESP_OK);
+    pm.val[POUT] = 175;
+    sched_tick(9000, &pm, true);
+    assert(command == 80);
+    cfg.cond_count = 0;
+    sched_notify_tasks_changed();
+    sched_tick(10000, &pm, true);
+    assert(command == 60);
+    assert(sched_fan_manual(72) == ESP_OK);
+    sched_tick(11000, &pm, true);
+    assert(command == 72);
+    sched_tick(11100, &pm, false);
+    assert(!fan.manual);
+    fail_fan = true;
+    sched_tick(13000, &pm, true);
+    assert(fan.failed && fan.sent == -1);
+    fail_fan = false;
+    sched_tick(18000, &pm, true);
+    assert(!fan.failed && command == 60);
+    cool.mode = COOL_AUTO;
+    sched_fan_resume();
+    sched_tick(19000, &pm, true);
+    assert(command == 0);
+    cfg.cond_count = 1;
+    cfg.cond_tasks[0].minutes = 1;
+    sched_tick(20000, &pm, true);
+    sched_tick(79000, &pm, true);
+    assert(command == 0);
+    sched_tick(80000, &pm, true);
+    assert(command == 80);
+    pm.val[POUT] = NAN;
+    sched_tick(81000, &pm, true);
+    assert(command == 0);
+    puts("PASS fan policy, interpolation, sensor fallback, overlapping rules, duration, manual and retry");
+    sched_init();
     cfg.cond_count = 1;
     cfg.cond_tasks[0] = (cond_task_t){.domain = CDOM_OUTPUT,
                                       .quantity = CQUANT_POWER,
@@ -315,7 +394,7 @@ int main(void)
     assert(psu_limit_seconds() == 1 && gpio[1]);
     advance(1);
     psu_output_limit(1);
-    assert(psu_limit_reached());
+    assert(psu_limit_reached() && psu_output_seconds() == 60);
     off();
     advance(1);
     off();

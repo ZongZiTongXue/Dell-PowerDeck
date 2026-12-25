@@ -34,6 +34,14 @@
           <b class="mobile">PowerDeck</b><span id="model">Dell PSU</span><em id="demo" hidden>离线演示</em>
         </div>
         <div class="row">
+          <button
+            class="deviceClock"
+            data-go="automation"
+            title="设备时间 · 北京时间"
+            aria-label="查看设备时间与定时任务"
+          >
+            <i data-icon="clock"></i><span id="deviceTime">待校时</span>
+          </button>
           <span id="link" class="badge">连接中</span
           ><button class="icon" id="mode" title="切换明暗主题" aria-label="切换明暗主题">
             <i data-icon="moon"></i>
@@ -258,7 +266,7 @@
             <div class="row spread">
               <div class="row">
                 <i data-icon="fan" class="tag blue"></i>
-                <h2>风扇控制</h2>
+                <h2>手动调速</h2>
               </div>
               <b id="fanSpeed">— RPM</b>
             </div>
@@ -271,7 +279,83 @@
               ><button id="fanWrite" class="primary" aria-describedby="fanNote">写入目标</button>
             </form>
             <p id="fanNote"></p>
+            <button class="text" data-go="cooling">温控曲线与固定比例 <i data-icon="arrow"></i></button>
           </article>
+        </section>
+        <section id="cooling" hidden>
+          <div class="coolGrid">
+            <article class="panel">
+              <div class="row spread">
+                <h2>调速策略</h2>
+                <span class="badge" id="coolState">待读取</span>
+              </div>
+              <form id="coolForm">
+                <div class="strategy" role="group" aria-label="风扇策略">
+                  <label><input type="radio" name="mode" value="0" checked /><span>电源自动</span></label>
+                  <label><input type="radio" name="mode" value="1" /><span>固定比例</span></label>
+                  <label><input type="radio" name="mode" value="2" /><span>温控曲线</span></label>
+                </div>
+                <div id="fixedBlock" hidden>
+                  <label
+                    >固定目标（%）<input name="fixed" type="number" min="1" max="100" required value="60"
+                  /></label>
+                  <input
+                    id="fixedSlider"
+                    type="range"
+                    min="1"
+                    max="100"
+                    value="60"
+                    aria-label="固定目标百分比"
+                  />
+                </div>
+                <div id="curveBlock" hidden>
+                  <div class="row spread">
+                    <label
+                      >温度来源<select name="source">
+                        <option value="0">最高有效温度</option>
+                        <option value="1">电源 T1</option>
+                        <option value="2">电源 T2</option>
+                        <option value="3">电源 T3</option>
+                      </select></label
+                    >
+                    <div class="estimate"><small>曲线预览</small><b id="curveEstimate">—</b></div>
+                  </div>
+                  <svg
+                    id="curvePlot"
+                    role="img"
+                    aria-label="温度与风扇比例曲线，拖动节点或在下方输入数值"
+                  ></svg>
+                  <div id="pointInputs"></div>
+                  <div class="row spread">
+                    <small>拖动节点或输入数值</small
+                    ><button type="button" class="text" id="resetCurve">恢复示例</button>
+                  </div>
+                </div>
+                <div class="ruleHint" id="coolHelp"></div>
+                <div class="row saveCool">
+                  <button type="button" id="undoCool">撤销修改</button
+                  ><button class="primary">保存并应用</button>
+                </div>
+              </form>
+            </article>
+            <div class="coolSide">
+              <article class="panel">
+                <div class="row spread">
+                  <h2>实时散热</h2>
+                  <i data-icon="fan" class="tag blue"></i>
+                </div>
+                <div class="rpm"><b id="coolRpm">—</b> RPM</div>
+                <div id="coolRows"></div>
+                <p id="coolNote"></p>
+                <button class="text" id="quickFan">本次手动调速 <i data-icon="arrow"></i></button>
+              </article>
+              <article class="panel">
+                <h2>功率联动</h2>
+                <p>例如输出达到 200 W 时，风扇至少 75%。功率回落后恢复当前策略。</p>
+                <button id="addBoost" class="text">设置功率条件 <i data-icon="arrow"></i></button>
+              </article>
+            </div>
+          </div>
         </section>
         <section id="display" hidden>
           <form id="appearance">
@@ -355,13 +439,11 @@
               <div id="periodList"></div>
             </article>
             <article class="panel">
-              <h2>条件关机</h2>
-              <p>
-                可以按输入、输出功率或温度触发关机，也可以自动把风扇设为目标转速。风扇目标填 0
-                表示交还系统自动温控。
-              </p>
+              <h2>条件联动</h2>
+              <p>输出运行时按功率、电流或温度触发。持续时间填 0 即时生效。</p>
               <form id="condition">
                 <div class="fields" id="conditional"></div>
+                <div id="condSummary" class="ruleHint"></div>
                 <button>添加条件任务</button>
               </form>
               <div id="conditionList"></div>
@@ -457,7 +539,9 @@
                 <div class="fields" id="wifi"></div>
                 <p id="modeHint" class="modeHint"></p>
                 <p id="namePreview"></p>
-                <p>密码留空保留原值。待机节能保存后生效，网络和功率重启后生效。发射上限越低，覆盖范围可能越小。</p>
+                <p>
+                  密码留空保留原值。待机节能保存后生效，网络和功率重启后生效。发射上限越低，覆盖范围可能越小。
+                </p>
                 <div class="row end networkActions">
                   <button type="button" id="forgetSta">清空路由器密码</button>
                   <button type="button" id="openAp" class="danger">设为开放热点</button>
@@ -583,15 +667,20 @@
         </section>
       </div>
     </main>
-    <dialog id="modal">
-      <i data-icon="warning" class="tag amber"></i>
-      <h2 id="modalTitle"></h2>
+    <dialog id="modal" aria-labelledby="modalTitle" aria-describedby="message">
+      <div class="row modalHead">
+        <i id="modalIcon" class="tag"></i>
+        <h2 id="modalTitle"></h2>
+      </div>
       <p id="message"></p>
       <div class="row">
         <button id="dismiss">取消</button><button class="primary" id="confirm">确认</button>
       </div>
     </dialog>
-    <div id="toast" role="status" hidden></div>
+    <div id="toast" role="status" hidden>
+      <i id="toastIcon"></i><span id="toastText"></span
+      ><button id="hideToast" aria-label="关闭提示"><i data-icon="close"></i></button>
+    </div>
     <script src="samples.js"></script>
     <script src="app.js"></script>
   </body>

@@ -11,7 +11,7 @@
 static const char *const states[] = {"待机", "启动", "运行", "故障"};
 // IDs are persisted in NVS. Navigation order is deliberately independent of them.
 static const char *const titles[] = {"总览", "能效", "散热", "诊断", "设备", "网络",
-                                     "输入", "输出", "系统", "关于", "电压"};
+                                     "输入", "输出", "系统", "关于", "电压", "时长"};
 
 static unsigned position(const screen_t *s)
 {
@@ -70,6 +70,7 @@ static void icon(u8g2_t *g, uint8_t page, int x, int y)
         [PAGE_NET] = {0, 0x078, 0x186, 0x201, 0x078, 0x084, 0, 0x030, 0x030, 0},
         [PAGE_SYSTEM] = {0x054, 0x1fe, 0x303, 0x132, 0x333, 0x132, 0x303, 0x102, 0x1fe, 0x0a8},
         [PAGE_ABOUT] = {0x030, 0x030, 0, 0x070, 0x030, 0x030, 0x030, 0x030, 0x078, 0x078},
+        [PAGE_SESSION] = {0x078, 0x084, 0x122, 0x221, 0x221, 0x239, 0x201, 0x102, 0x084, 0x078},
         [PAGE_VOLTAGE] = {0x303, 0x303, 0x303, 0x186, 0x186, 0x186, 0x0cc, 0x0cc, 0x078, 0x030},
         [PAGE_COUNT + STYLE_METER] = {0x078, 0x186, 0x201, 0x209, 0x211, 0x221, 0x231, 0x102, 0x0fc, 0},
         [PAGE_COUNT + STYLE_PIXEL] = {0x078, 0x1fe, 0x102, 0x102, 0x17a, 0x102, 0x17a, 0x102, 0x17a, 0x1fe},
@@ -156,7 +157,7 @@ static void header(u8g2_t *g, const screen_t *s, const char *title)
     unsigned n = position(s) + 1;
     if (style == STYLE_FLOW || style == STYLE_PIXEL) {
         for (unsigned i = 0; i < PAGE_COUNT; i++) {
-            int x = 48 + 4 * i;
+            int x = 46 + 4 * i;
             if (i + 1 == n)
                 u8g2_DrawBox(g, x, 4, 3, 8);
             else
@@ -371,8 +372,19 @@ static void pair(u8g2_t *g, const screen_t *s, int row, const char *label, const
     int align = s->cfg.style == STYLE_MATRIX || s->cfg.style == STYLE_FLOW ? 1 : 0;
     line_band(g, s, x, 37, y, label, align, y - 11, y + 2);
     u8g2_SetDrawColor(g, 1);
+    if ((s->page == PAGE_SESSION || s->page == PAGE_SYSTEM) && u8g2_GetUTF8Width(g, value) > right - sep)
+        u8g2_SetFont(g, TINY);
     line_band(g, s, sep, right - sep, y, value[0] ? value : "--", 2, y - 11, y + 2);
     if (row && s->cfg.style == STYLE_METER) u8g2_DrawHLine(g, 0, y - 13, 128);
+}
+
+void screen_duration(char out[24], uint32_t seconds)
+{
+    unsigned d = seconds / 86400, h = seconds / 3600 % 24, m = seconds / 60 % 60, s = seconds % 60;
+    if (d) snprintf(out, 24, "%ud%02uh%02um%02us", d, h, m, s);
+    else if (h) snprintf(out, 24, "%uh%02um%02us", h, m, s);
+    else if (m) snprintf(out, 24, "%um%02us", m, s);
+    else snprintf(out, 24, "%us", s);
 }
 
 static void details(u8g2_t *g, const screen_t *s)
@@ -402,10 +414,20 @@ static void details(u8g2_t *g, const screen_t *s)
         pair(g, s, 1, "输出", b);
         pair(g, s, 2, "来源", voltage_note(d));
         break;
+    case PAGE_SESSION:
+        if (s->output_seconds == UINT32_MAX) strcpy(b, "--");
+        else screen_duration(b, s->output_seconds);
+        pair(g, s, 0, s->state == PSU_STATE_ON ? "本次" : "上次", b);
+        screen_duration(b, s->sys.uptime);
+        pair(g, s, 1, "开机", b);
+        if (!s->cfg.max_minutes) strcpy(b, "不限");
+        else if (s->state == PSU_STATE_ON) screen_duration(b, s->limit_seconds);
+        else strcpy(b, "--");
+        pair(g, s, 2, "剩余", b);
+        break;
     case PAGE_SYSTEM: {
-        unsigned sec = s->sys.uptime;
-        snprintf(b, sizeof b, "%ud %02u:%02u:%02u", sec / 86400, sec / 3600 % 24, sec / 60 % 60, sec % 60);
-        pair(g, s, 0, "运行", sec < 86400 ? b + 3 : b);
+        screen_duration(b, s->sys.uptime);
+        pair(g, s, 0, "开机", b);
         number(b, s->sys.chip_temp, 1, "℃");
         pair(g, s, 1, "芯温", b);
         snprintf(b, sizeof b, "%lu KiB", (unsigned long)(s->sys.free_heap / 1024));
@@ -545,23 +567,64 @@ static uint32_t point(unsigned segment)
     n = (n ^ (n >> 15)) * 0x846ca68bu;
     return n ^ (n >> 16);
 }
+// The mascot and three Zs stay below the yellow band. Each stroke is integral
+// so the tiny cheeks, ears and sleeping eyes remain sharp at low contrast.
+static void sleepy_face(u8g2_t *g, int x, int y, unsigned face)
+{
+    // 5 x 7 eyes and mouth, doubled on the panel.
+    static const uint8_t glyph[][7] = {
+        {0, 0, 0, 31, 0, 0, 0},       // -
+        {0, 14, 17, 17, 17, 14, 0},   // o
+        {0, 15, 17, 17, 15, 1, 1},    // q
+        {0, 0, 17, 17, 21, 10, 0},    // w
+        {0, 0, 4, 10, 17, 0, 0},      // ^
+        {0, 0, 17, 17, 14, 0, 0},     // u
+        {0, 0, 0, 0, 0, 14, 0},       // _
+        {0, 0, 31, 0, 31, 0, 0},      // =
+        {0, 0, 0, 0, 4, 0, 0},        // .
+        {0, 0, 0, 0, 17, 14, 0},      // smile
+    };
+    static const uint8_t faces[][2] = {{0, 1}, {2, 3}, {5, 6}, {4, 3}, {7, 8}, {0, 9}};
+    for (int side = 0; side < 2; ++side) {
+        int edge = x + side * 52, dir = side ? -1 : 1;
+        u8g2_DrawVLine(g, edge, y + 6, 10);
+        for (int i = 0; i < 5; ++i) {
+            int px = edge + dir * (i + 1);
+            u8g2_DrawPixel(g, px, y + 5 - i);
+            u8g2_DrawPixel(g, px, y + 16 + i);
+        }
+        if (face % 2) {
+            u8g2_DrawVLine(g, edge + dir * 5, y - 4, 6);
+            u8g2_DrawLine(g, edge + dir * 5, y - 4, edge + dir * 12, y + 1);
+        }
+        for (int i = 0; i < 3; ++i)
+            u8g2_DrawLine(g, edge + dir * (5 + i * 3), y + 14, edge + dir * (6 + i * 3), y + 12);
+    }
+    for (int col = 0; col < 3; ++col) {
+        const uint8_t *rows = glyph[faces[face][col == 1]];
+        for (int i = 0; i < 7; ++i)
+            for (int j = 0; j < 5; ++j)
+                if (rows[i] & (16 >> j))
+                    u8g2_DrawBox(g, x + 7 + col * 14 + 2 * j, y + (col == 1 ? 6 : 1) + 2 * i, 2, 2);
+    }
+}
+
 static void screensaver(u8g2_t *g, uint32_t ms)
 {
     unsigned step = ms / 12000;
     int t = ms % 12000;
     uint32_t a = point(step), b = point(step + 1);
-    int x = 2 + ((a % 82) * (12000 - t) + (b % 82) * t) / 12000;
-    int y = 2 + (((a >> 12) % 30) * (12000 - t) + ((b >> 12) % 30) * t) / 12000;
-    // Draw actual letter strokes, no permanently lit frame or caption.
-    u8g2_SetFont(g, TINY);
-    u8g2_DrawStr(g, x, y + 29, "z");
-    if (ms % 4200 >= 560) {
-        u8g2_SetFont(g, LABEL);
-        u8g2_DrawStr(g, x + 9, y + 24, "z");
-    }
-    if (ms % 4200 >= 1120) {
-        u8g2_SetFont(g, LARGE);
-        u8g2_DrawStr(g, x + 23, y + 18, "Z");
+    int x = 2 + ((a % 39) * (12000 - t) + (b % 39) * t) / 12000;
+    int y = 17 + (((a >> 12) % 11) * (12000 - t) + ((b >> 12) % 11) * t) / 12000;
+    static const uint8_t lights[] = {1, 3, 7, 6, 4, 0};
+    unsigned mask = lights[(ms / 800) % 6];
+    sleepy_face(g, x, y + 14 + (mask == 7 || mask == 6), (ms / 9600) % 6);
+    for (int i = 0; i < 3; ++i) {
+        if (!(mask & (1 << i))) continue;
+        int left = x + 55 + 6 * i + i * i, top = y + 18 - i * 9, n = 5 + 3 * i;
+        u8g2_DrawHLine(g, left, top, n);
+        u8g2_DrawLine(g, left + n - 1, top, left, top + n - 1);
+        u8g2_DrawHLine(g, left, top + n - 1, n);
     }
 }
 void screen_draw(u8g2_t *g, const screen_t *s)

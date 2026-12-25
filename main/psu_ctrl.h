@@ -59,4 +59,7 @@ bool psu_maintenance(void);
 
 void psu_output_limit(uint16_t minutes);
 uint32_t psu_limit_seconds(void);
+// Seconds in the current or most recent confirmed output session. UINT32_MAX = none.
+uint32_t psu_output_seconds(void);
+void psu_finish_startup(void);
 bool psu_limit_reached(void);

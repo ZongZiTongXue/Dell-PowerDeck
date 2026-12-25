@@ -227,7 +227,15 @@ int main(void)
         u8g2_SetFont(&g, fonts[i]);
         assert(u8g2_GetGlyphWidth(&g, i == 0 ? 176 : 0x2103) > 0);
     }
+    const uint32_t times[] = {0, 42, 60, 3599, 3600, 86399, 86400, 93784};
+    const char *durations[] = {"0s", "42s", "1m00s", "59m59s", "1h00m00s", "23h59m59s", "1d00h00m00s", "1d02h03m04s"};
+    char duration[24];
+    for (int i = 0; i < 8; ++i) {
+        screen_duration(duration, times[i]);
+        assert(!strcmp(duration, durations[i]));
+    }
     screen_t s = {.state = PSU_STATE_ON,
+                  .output_seconds = 93784,
                   .order.ids = DEFAULT_PAGE_ORDER,
                   .ac_ok = true,
                   .pwr_ok = true,
@@ -251,7 +259,7 @@ int main(void)
     s.cfg.hold_ms = 2000;
     s.sys = (system_info_t){.chip = "ESP32-C3 r0.4",
                             .chip_temp = 47.5f,
-                            .version = "2.2.3",
+                            .version = "2.4.0",
                             .date = "Dec 23 2026",
                             .uptime = 112932,
                             .free_heap = 141024};
@@ -261,7 +269,7 @@ int main(void)
     telemetry_voltage(&s.pm, PROFILE_AUTO, 0.383f, 0);
     const char *styles[] = {"split", "meter", "window", "pixel", "matrix", "flow"};
     const char *pages[] = {"home",  "energy", "thermal", "status", "id",     "net",
-                           "input", "output", "system",  "about",  "voltage"};
+                           "input", "output", "system",  "about",  "voltage", "session"};
     uint8_t previous[1024];
     assert(screen_step(&s, 1) == PAGE_OUTPUT && screen_step(&s, -1) == PAGE_ABOUT);
     for (int style = 0; style < STYLE_COUNT; style++) {
@@ -381,10 +389,24 @@ int main(void)
     }
     s.boot = BOOT_DONE;
     s.saver = 1;
-    for (int i = 0; i < 4; i++) {
-        s.idle_ms = (uint32_t[]){0, 800, 2300, 17500}[i];
+    for (int i = 0; i < 1440; i++) {
+        s.idle_ms = i * 500u;
+        screen_draw(&g, &s);
+        assert(!memcmp(buf, (uint8_t[256]){0}, 256));
+        assert(memcmp(buf, (uint8_t[1024]){0}, 1024));
+        for (int row = 0; row < 8; row++) assert(!buf[row * 128] && !buf[row * 128 + 127]);
+    }
+    for (int i = 0; i < 6; i++) {
+        s.idle_ms = i * (9600u + 800u);
         char name[16];
         snprintf(name, sizeof name, "sleep%d", i);
+        screen_draw(&g, &s);
+        frame(&g, name);
+    }
+    for (int i = 0; i < 72; i++) {
+        char name[20];
+        snprintf(name, sizeof name, "sleep-step%d", i);
+        s.idle_ms = 800u * i;
         screen_draw(&g, &s);
         frame(&g, name);
     }

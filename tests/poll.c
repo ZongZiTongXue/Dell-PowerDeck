@@ -140,7 +140,8 @@ static int i2c_master_transmit_receive(void *dev, const uint8_t *cmd, int cmdlen
     case 0x8d:
     case 0x8e:
     case 0x8f:
-        data[0] = 30 + reg - 0x8d;
+        if (reg == 0x8f && cycle == 2) memset(data, 0xff, n);
+        else data[0] = 30 + reg - 0x8d;
         break;
     }
     return ESP_OK;
@@ -151,7 +152,8 @@ static void ulTaskNotifyTake(int clear, int ticks)
     pmbus_data_t d;
     pmbus_snapshot(&d);
     if (cycle != 3)
-        assert(d.val[VIN] == 230 && d.val[TEMP1] == 30 && d.val[TEMP2] == 31 && d.val[TEMP3] == 32);
+        assert(d.val[VIN] == 230 && d.val[TEMP1] == 30 && d.val[TEMP2] == 31 &&
+               (cycle == 2 ? isnan(d.val[TEMP3]) && d.raw[TEMP3] == 0xffff : d.val[TEMP3] == 32));
     if (cycle != 3) assert(d.val[POUT] == 124);
     if (cycle == 0) {
         assert(reads[0x20] == 2 && reads[0x8b] == 2 && d.raw[VOUT] == 6276);

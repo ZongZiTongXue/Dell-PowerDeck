@@ -101,6 +101,7 @@ enum {
     PAGE_SYSTEM,
     PAGE_ABOUT,
     PAGE_VOLTAGE,
+    PAGE_SESSION,
     PAGE_COUNT
 };
 enum { STYLE_SPLIT, STYLE_METER, STYLE_WINDOW, STYLE_PIXEL, STYLE_MATRIX, STYLE_FLOW, STYLE_COUNT };
@@ -117,6 +118,7 @@ enum {
     KEY_SYSTEM,
     KEY_ABOUT,
     KEY_VOLTAGE,
+    KEY_SESSION,
     KEY_COUNT
 };
 enum { PROFILE_AUTO, PROFILE_D495, PROFILE_LINEAR, PROFILE_RAW, PROFILE_COUNT };
@@ -138,10 +140,22 @@ bool deck_valid(const deck_settings_t *v);
 void deck_load(bool legacy);
 
 #define DEFAULT_PAGE_ORDER                                                                                   \
-    {PAGE_HOME,   PAGE_OUTPUT, PAGE_INPUT, PAGE_VOLTAGE, PAGE_THERMAL, PAGE_ENERGY,                          \
-     PAGE_STATUS, PAGE_NET,    PAGE_ID,    PAGE_SYSTEM,  PAGE_ABOUT}
+    {PAGE_HOME, PAGE_OUTPUT, PAGE_INPUT, PAGE_SESSION, PAGE_VOLTAGE, PAGE_THERMAL,                            \
+     PAGE_ENERGY, PAGE_STATUS, PAGE_NET, PAGE_ID, PAGE_SYSTEM, PAGE_ABOUT}
 typedef struct {
     uint8_t ids[PAGE_COUNT];
 } page_order_t;
 page_order_t page_order_get(void);
 bool page_order_save(page_order_t order);
+
+// Separate versioned NVS blob. Do not grow the legacy settings structs.
+#define COOL_POINTS 5
+enum { COOL_AUTO, COOL_FIXED, COOL_CURVE };
+typedef struct {
+    uint8_t version, mode, source, fixed; // source 0 = hottest available, 1..3 = T1..T3
+    uint8_t temp[COOL_POINTS], speed[COOL_POINTS];
+} cooling_t;
+// The scheduler and web task share the settings lock.
+const cooling_t *cooling_get(void);
+bool cooling_valid(const cooling_t *c);
+bool cooling_save(const cooling_t *c);
