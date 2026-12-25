@@ -53,6 +53,7 @@ void voltage_fallback(pmbus_data_t *d, int setting, bool running);
 const char *voltage_note(const pmbus_data_t *d);
 void telemetry_derive(pmbus_data_t *d, const pmbus_data_t *prev, uint16_t rated_w);
 bool output_missing(const pmbus_data_t *d);
+unsigned alarm_scan(const pmbus_data_t *d, bool alert, uint32_t *codes, unsigned capacity);
 uint32_t alarm_code(const pmbus_data_t *d, psu_fault_t fault, bool alert);
 typedef struct {
     const char *id, *reason, *hint;

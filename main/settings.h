@@ -36,10 +36,18 @@ typedef struct {
     uint8_t compare;  /* CCMP_*    */
     uint8_t action;   /* CACTION_* */
     float threshold;
-    uint16_t minutes; /* condition must hold this long */
-    bool enabled;
+    uint16_t duration;
+    // Legacy enabled was a byte containing 0 or 1. Its upper bits default to minutes.
+    uint8_t enabled : 1, duration_unit : 7;
     uint8_t fan_percent; /* 0 = system automatic */
 } cond_task_t;
+_Static_assert(sizeof(cond_task_t) == 16, "legacy condition layout");
+enum { HOLD_MINUTES, HOLD_SECONDS, HOLD_HOURS };
+static inline uint32_t duration_seconds(const cond_task_t *t)
+{
+    return (uint32_t)t->duration * (t->duration_unit == HOLD_HOURS ? 3600u :
+                                   t->duration_unit == HOLD_SECONDS ? 1u : 60u);
+}
 
 typedef struct {
     uint32_t magic;

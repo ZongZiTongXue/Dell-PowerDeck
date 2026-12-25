@@ -1,4 +1,5 @@
 #include "psu_ctrl.h"
+#include "events.h"
 
 #include <stddef.h>
 #include <stdatomic.h>
@@ -30,7 +31,9 @@ static bool clearing_trip, input_ack_sent;
 static unsigned input_checks;
 static uint32_t input_checked_ms;
 static uint32_t input_ack_at;
-static bool booting, retry_used;
+static bool booting, retry_used, resume_standby;
+static uint32_t retry_started_ms;
+#define RESTART_GUARD_MS 30000u
 static uint8_t memory;
 
 static bool remember(uint8_t state)
@@ -150,6 +153,10 @@ bool psu_ctrl_ac_ok(void)
 {
     return gpio_get_level(PIN_AC_OK) != 0;
 }
+bool psu_ac_qualified(void)
+{
+    return s_ac_stable && psu_ctrl_ac_ok() && now_ms() - s_ac_changed_ms >= SENSE_FILTER_MS;
+}
 bool psu_ctrl_pwr_ok(void)
 {
     return gpio_get_level(PIN_PWR_OK) != 0;
@@ -227,13 +234,15 @@ static void outputs_stop(void)
 
 static void fault_enter(psu_fault_t f)
 {
-    bool interrupted = f == PSU_FAULT_AC_LOST && !booting && s_state == PSU_STATE_ON && !retry_used;
+    bool interrupted = f == PSU_FAULT_AC_LOST && !booting && s_state == PSU_STATE_ON;
     bool idle_loss = f == PSU_FAULT_AC_LOST && s_state == PSU_STATE_OFF;
     outputs_stop();
-    recovery_wait = "等待交流恢复";
+    bool enabled = f == PSU_FAULT_AC_LOST && deck_get().ac_recover;
+    recovery_wait = interrupted && enabled ? "等待交流恢复" : "";
     input_checks = input_checked_ms = 0;
     input_ack_sent = false;
-    recovery = interrupted && deck_get().ac_recover ? 0 : -1;
+    resume_standby = idle_loss && memory == MEMORY_OFF && enabled;
+    recovery = interrupted && enabled ? 0 : -1;
     s_state = PSU_STATE_FAULT;
     s_fault = f;
     if (!interrupted && !idle_loss)
@@ -290,7 +299,7 @@ void psu_ctrl_init(void)
 
     s_state = PSU_STATE_OFF;
     s_fault = PSU_FAULT_NONE;
-    booting = retry_used = clearing_trip = false;
+    booting = retry_used = clearing_trip = resume_standby = false;
     recovery = -1;
     s_alert = false;
     s_int_event = false;
@@ -346,6 +355,8 @@ bool psu_ctrl_request_on(void)
 
 void psu_ctrl_request_off(void)
 {
+    if (recovery >= 0) events_add((event_t){.kind = EV_CANCELLED});
+    recovery_wait = "";
     recovery = -1;
     if (s_state == PSU_STATE_FAULT) {
         if (s_fault == PSU_FAULT_AC_LOST && memory == MEMORY_ON) remember(MEMORY_OFF);
@@ -446,11 +457,12 @@ void psu_ctrl_tick(void)
             uint32_t took = now - s_state_ms;
             on_since = esp_timer_get_time();
             session_seconds = 0;
-            if (!booting && !retry_used && !remember(MEMORY_ON)) {
+            if (!booting && !remember(MEMORY_ON)) {
                 outputs_stop();
                 return;
             }
             s_state = PSU_STATE_ON;
+            if (retry_used) events_add((event_t){.kind = EV_RECOVERED});
             limit_reached = false;
             s_state_ms = now;
             ESP_LOGI(TAG, "PWR_OK high -> PSU ON (%lu ms after request)", (unsigned long)took);
@@ -505,11 +517,19 @@ void psu_inhibit_start(void)
 static const char *start_blocker(const pmbus_data_t *d)
 {
     if (!psu_ctrl_ac_ok() || !s_ac_stable) return "等待交流恢复";
+    if (!psu_ac_qualified()) return "确认交流稳定";
     if (s_pg_stable || psu_ctrl_pwr_ok()) return "等待PWR_OK释放";
     if (psu_maintenance() || (atomic_load(&s_requests) & (REQ_CLEAR | REQ_OFF))) return "操作中";
     if (!d->online || !d->status_valid || now_ms() - d->sampled_ms > 1500 || d->status_word == 0xffff)
         return "等待PMBus数据";
-    if (d->status_word & 0x2008) return "输入告警未消除";
+    if (d->status_word & 0x2008) {
+        int in = d->status[ST_INPUT];
+        if (in <= 0 || in == 255) return "核对输入状态字";
+        if (in & 0xc0) return "输入过压告警";
+        if (in & 0x07) return "输入电流或功率异常";
+        if (!(d->raw_mask & (1u << VIN))) return "等待输入电压";
+        return "输入欠压告警";
+    }
     // Standby OFF, PG# and unsupported-command CML are common on D495.
     if (d->status_word & ~0x0842u) return "电源状态异常";
     int cml = d->status[ST_CML];
@@ -521,11 +541,12 @@ static const char *start_blocker(const pmbus_data_t *d)
 }
 
 bool psu_auto_ready(const pmbus_data_t *d) { return !start_blocker(d); }
-const char *psu_recovery_wait(void) { return recovery >= 0 ? recovery_wait : ""; }
+const char *psu_recovery_wait(void) { return s_fault == PSU_FAULT_AC_LOST ? recovery_wait : ""; }
 
 static void cancel_recovery(void)
 {
     if (recovery >= 0) {
+        recovery_wait = "已取消自动恢复";
         recovery = -1;
         remember(MEMORY_OFF);
     }
@@ -551,9 +572,14 @@ void psu_supervise(const pmbus_data_t *d, bool cancel)
         fault_enter(trip);
         return;
     }
-    if (s_state == PSU_STATE_ON && retry_used && now - s_state_ms >= 30000) {
-        retry_used = false;
-        if (!booting && !remember(MEMORY_ON)) outputs_stop();
+    if (retry_used && now - retry_started_ms >= RESTART_GUARD_MS) retry_used = false;
+    // A standby interruption can only return to OFF. Never convert this to a start request.
+    if (resume_standby) {
+        if (s_fault != PSU_FAULT_AC_LOST || !deck_get().ac_recover || cancel) resume_standby = false;
+        else if ((int32_t)(d->started_ms - s_ac_changed_ms) > 0 && !start_blocker(d)) {
+            resume_standby = false;
+            release_latch();
+        }
     }
     // A concurrent non-input fault must invalidate the saved ON state even if AC retry is disabled.
     if (s_fault == PSU_FAULT_AC_LOST && memory == MEMORY_ON && d->online && d->status_valid &&
@@ -565,8 +591,14 @@ void psu_supervise(const pmbus_data_t *d, bool cancel)
     deck_settings_t cfg = deck_get();
     if (cancel || !cfg.ac_recover || s_state != PSU_STATE_FAULT || s_fault != PSU_FAULT_AC_LOST ||
         psu_maintenance() || (atomic_load(&s_requests) & (REQ_OFF | REQ_CLEAR))) {
+        events_add((event_t){.kind = EV_CANCELLED});
         cancel_recovery();
         return;
+    }
+    if (!s_ac_stable && !psu_ctrl_ac_ok()) {
+        // A further qualified loss before restart invalidates the previous input recheck.
+        input_ack_sent = false;
+        input_checks = 0;
     }
     if (!psu_ctrl_ac_ok() || !s_ac_stable || now - s_ac_changed_ms < SENSE_FILTER_MS) {
         recovery_wait = psu_ctrl_ac_ok() ? "确认交流稳定" : "等待交流恢复";
@@ -578,13 +610,15 @@ void psu_supervise(const pmbus_data_t *d, bool cancel)
     uint32_t elapsed = now - s_ac_changed_ms - SENSE_FILTER_MS;
     if (elapsed >= 90000) {
         cancel_recovery();
+        recovery_wait = "复核超时 已锁定";
+        events_add((event_t){.kind = EV_TIMEOUT});
         return;
     }
     const char *block = (int32_t)(d->started_ms - s_ac_changed_ms) <= 0
                             ? "等待PMBus数据" : start_blocker(d);
     // Give the PSU time to release transient input flags on its own. Re-read under
     // the bus lock and allow at most one acknowledgement per interrupted session.
-    if (!input_ack_sent && input_checks < 3 && elapsed >= 1000 && !s_pg_stable && !psu_ctrl_pwr_ok() &&
+    if (!input_ack_sent && elapsed >= 1000 && !s_pg_stable && !psu_ctrl_pwr_ok() &&
         (!input_checks || (int32_t)(d->started_ms - input_checked_ms) >= 1000) &&
         (int32_t)(d->started_ms - s_ac_changed_ms) > 0 && now - d->sampled_ms <= 1500 &&
         d->online && d->status_valid && d->status_word != 0xffff && (d->status_word & 0x2008)) {
@@ -602,18 +636,24 @@ void psu_supervise(const pmbus_data_t *d, bool cancel)
     }
     recovery_wait = block ? block : "";
     uint32_t delay = (uint32_t)cfg.ac_delay * 1000;
-    if (elapsed < delay || block) {
-        recovery = elapsed < delay ? (int)((delay - elapsed + 999) / 1000) : 0;
+    uint32_t remaining = elapsed < delay ? delay - elapsed : 0;
+    if (retry_used && RESTART_GUARD_MS - (now - retry_started_ms) > remaining) {
+        remaining = RESTART_GUARD_MS - (now - retry_started_ms);
+        if (!block) recovery_wait = "启动保护间隔";
+    }
+    if (remaining || block) {
+        recovery = (int)((remaining + 999) / 1000);
         return;
     }
     recovery = -1;
-    // Keep the durable interlock through the entire retry, including a reset while starting.
+    // Do not persist ON until PWR_OK confirms the new session.
     if (!remember(MEMORY_LOCK)) return;
     if (!psu_auto_ready(d)) {
         fault_enter(PSU_FAULT_INTERLOCK);
         return;
     }
     retry_used = true;
+    retry_started_ms = now;
     s_state = PSU_STATE_OFF;
     s_fault = PSU_FAULT_NONE;
     s_alert = false;
@@ -647,6 +687,7 @@ void psu_output_limit(uint16_t minutes)
     if (remaining <= 0) {
         remaining_seconds = 0;
         limit_reached = true;
+        events_add((event_t){.kind = EV_LIMIT, .duration = minutes});
         psu_ctrl_request_off();
         psu_ctrl_post_off(); // A simultaneous queued on request cannot defeat the limit.
     } else

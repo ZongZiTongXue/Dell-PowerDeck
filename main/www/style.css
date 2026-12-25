@@ -2181,3 +2181,24 @@ label {
     font-size: 11px;
   }
 }
+
+.task span { flex: 1 1 120px; }
+.task.paused span { color: var(--muted); }
+.task button { width: 36px; height: 36px; padding: 8px; }
+.task button svg { width: 18px; height: 18px; }
+#journal .spread { flex-wrap: wrap; gap: 10px; }
+.logTabs { padding: 3px; background: var(--bg); border-radius: 12px; gap: 2px; }
+.logTabs button { min-height: 34px; padding: 5px 10px; background: transparent; border: 0; font-size: 13px; }
+.logTabs button[aria-pressed=true] { background: var(--paper); color: var(--blue); box-shadow: var(--shadow); }
+#journalRows { max-height: 355px; overflow: auto; color: var(--muted); font-size: 14px; }
+.eventRow { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 12px; align-items: center; border-top: 1px solid var(--edge); padding: 14px 4px; }
+.eventRow strong { color: var(--ink); }
+.eventRow code { padding: 4px 7px; border-radius: 6px; background: var(--pale); color: var(--blue); }
+.eventRow.errors code { color: var(--red); background: color-mix(in srgb, var(--red) 9%, transparent); }
+.eventRow time { font-variant-numeric: tabular-nums; font-size: 13px; }
+.eventRow small { grid-column: 2 / -1; line-height: 1.6; font-size: 13px; }
+@media (max-width: 580px) {
+  .eventRow { grid-template-columns: auto 1fr; }
+  .eventRow time { grid-column: 2; }
+  #count label { flex: 1 1 84px; min-width: 0; }
+}

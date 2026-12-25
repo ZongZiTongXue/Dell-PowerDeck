@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "events.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -100,6 +101,7 @@ static void renderer(void *arg)
     uint32_t last_try = 0;
     while (xQueueReceive(s_frames, &job, portMAX_DELAY)) {
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+        events_flush(now);
         if (!s_ready && arg && now - last_try >= 3000) {
             last_try = now;
             if (bus_enter()) {

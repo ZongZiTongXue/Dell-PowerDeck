@@ -414,14 +414,15 @@
             </div>
             <form class="row wrap" id="count">
               <label
-                >时长（分钟）<input
+                >时长<input
                   type="number"
                   min="1"
                   max="10080"
                   required
-                  name="minutes"
-                  value="30" /></label
-              ><button class="primary">开始倒计时</button><button type="button" id="cancel">取消</button>
+                  name="duration"
+                  value="30" /></label>
+              <label>单位<select name="unit"><option value="1">秒</option><option value="60" selected>分钟</option><option value="3600">小时</option></select></label>
+              <button class="primary">开始倒计时</button><button type="button" id="cancel">取消</button>
             </form>
           </article>
           <div class="grid two">
@@ -429,7 +430,7 @@
               <h2>定时开关</h2>
               <p id="clock"></p>
               <p>
-                按北京时间执行。断网期间可能错过定时关机，恢复联网后不会补执行。倒计时、条件关机和最长连续输出可离线使用。
+                按北京时间执行。校时后断网仍可计时，重启后需重新校时。倒计时和条件联动无需联网。
               </p>
               <form id="period">
                 <div class="fields" id="timed"></div>
@@ -440,7 +441,7 @@
             </article>
             <article class="panel">
               <h2>条件联动</h2>
-              <p>输出运行时按功率、电流或温度触发。持续时间填 0 即时生效。</p>
+              <p>输出运行时按功率、电流或温度触发。持续时间填 0 在首次满足条件时触发。自动关机后，单击面板按键收起原因。</p>
               <form id="condition">
                 <div class="fields" id="conditional"></div>
                 <div id="condSummary" class="ruleHint"></div>
@@ -449,9 +450,18 @@
               <div id="conditionList"></div>
             </article>
           </div>
-          <button id="clearTasks" class="danger">清空全部任务</button>
+          <div class="row spread"><button class="text" id="taskHistory">查看动作日志 <i data-icon="arrow"></i></button>
+          <button id="clearTasks" class="danger">清空全部任务</button></div>
         </section>
         <section id="diagnostics" hidden>
+          <article class="panel" id="journal">
+            <div class="row spread"><h2>系统事件日志</h2><div class="row logTabs">
+              <button id="errTab" aria-pressed="true">故障与告警</button>
+              <button id="actTab" aria-pressed="false">自动化与恢复</button>
+            </div></div>
+            <p>每类保留最近 20 条 · 北京时间 · 未校时时仅记录事件</p>
+            <div id="journalRows" aria-live="polite"></div>
+          </article>
           <article class="panel" id="demoAlarms" hidden>
             <h2>离线告警演示</h2>
             <div class="row wrap">
@@ -522,7 +532,7 @@
                 <div class="fields" id="bootFields"></div>
                 <p class="bootHint" id="bootHint" aria-live="polite"></p>
                 <p>Fast Boot 跳过 Loading，保留按键和安全检查。带输出自检会短暂接通负载，启用后优先执行完整自检。</p>
-                <p>AC 恢复仅适用于原本正在输出且控制板未断电的情况。过流、疑似短路等故障保持锁定。</p>
+                <p>控制板不断电时，启用 AC 恢复可回到原先的待机或运行状态。两次自动启动至少间隔 30 秒。整机断电按上电策略执行。过流和疑似短路保持锁定。</p>
                 <button class="primary">保存电源配置</button>
               </form>
             </article>

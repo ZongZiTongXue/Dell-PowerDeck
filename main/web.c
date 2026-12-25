@@ -1,4 +1,6 @@
 #include "web.h"
+#include "events.h"
+#include "esp_random.h"
 #include "access.h"
 #include "portal.h"
 #include "lwip/sockets.h"
@@ -189,12 +191,53 @@ static esp_err_t api_screen(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)bytes, sizeof(bytes));
 }
 
+static uint32_t boot_id;
+
+static esp_err_t api_events(httpd_req_t *req)
+{
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddNumberToObject(r, "revision", events_revision());
+    for (int errors = 0; errors <= 1; errors++) {
+        event_list_t list;
+        events_read(errors, &list);
+        cJSON *rows = cJSON_AddArrayToObject(r, errors ? "errors" : "actions");
+        for (unsigned i = 0; i < list.count; i++) {
+            const event_t *e = &list.rows[i];
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddItemToArray(rows, item);
+            cJSON_AddNumberToObject(item, "utc", e->utc);
+            if (e->kind == EV_ALARM) {
+                alarm_info_t a = alarm_info(e->id);
+                cJSON_AddStringToObject(item, "code", a.id);
+                cJSON_AddStringToObject(item, "title", a.reason);
+                continue;
+            }
+            char title[32], detail[96], code[12];
+            event_text(e, title, detail);
+            snprintf(code, sizeof code, "%c%03u", errors ? 'E' : 'A', 800 + e->kind);
+            cJSON_AddStringToObject(item, "code", code);
+            cJSON_AddStringToObject(item, "title", title);
+            cJSON_AddStringToObject(item, "detail", detail);
+            if (e->kind == EV_CONDITION || e->kind == EV_FAN) {
+                cJSON_AddNumberToObject(item, "task", e->id);
+                cJSON_AddNumberToObject(item, "value", e->measured);
+                cJSON_AddNumberToObject(item, "duration", e->duration);
+                cJSON_AddNumberToObject(item, "duration_unit", e->unit);
+                if (e->kind == EV_FAN) cJSON_AddNumberToObject(item, "fan", e->fan);
+            }
+        }
+    }
+    return send_json(req, r);
+}
+
 static esp_err_t api_status(httpd_req_t *req)
 {
     pmbus_data_t d;
     pmbus_snapshot(&d);
     cJSON *r = cJSON_CreateObject();
     system_info_t sys = system_info_get();
+    cJSON_AddNumberToObject(r, "boot_id", boot_id);
+    cJSON_AddNumberToObject(r, "event_revision", events_revision());
     cJSON_AddStringToObject(r, "fw", sys.version);
     cJSON_AddStringToObject(r, "build_date", sys.date);
     cJSON_AddStringToObject(r, "build_time", sys.time);
@@ -714,7 +757,9 @@ static esp_err_t api_tasks_get(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "compare", t->compare);
         cJSON_AddNumberToObject(o, "action", t->action);
         cJSON_AddNumberToObject(o, "threshold", t->threshold);
-        cJSON_AddNumberToObject(o, "minutes", t->minutes);
+        cJSON_AddNumberToObject(o, "duration", t->duration);
+        cJSON_AddNumberToObject(o, "duration_unit", t->duration_unit);
+        cJSON_AddNumberToObject(o, "minutes", duration_seconds(t) / 60.0);
         cJSON_AddNumberToObject(o, "fan_percent", t->fan_percent);
         cJSON_AddBoolToObject(o, "enabled", t->enabled);
         cJSON_AddItemToArray(ca, o);
@@ -808,13 +853,16 @@ static esp_err_t api_cond_add(httpd_req_t *req)
     memset(&t, 0, sizeof(t));
     int domain = jint(j, "domain", -1), quantity = jint(j, "quantity", -1), cmp = jint(j, "compare", -1);
     int action = jint(j, "action", CACTION_SHUTDOWN), fan_percent = jint(j, "fan_percent", 0);
-    int minutes = jint(j, "minutes", action == CACTION_FAN ? 0 : -1);
+    double duration = jnum(j, "duration", jnum(j, "minutes", action == CACTION_FAN ? 0 : -1));
+    double unit = jnum(j, "duration_unit", HOLD_MINUTES);
     double threshold = jnum(j, "threshold", NAN);
     bool valid_source = (domain == CDOM_INPUT || domain == CDOM_OUTPUT)
                             ? (quantity >= 0 && quantity <= 1)
                             : (domain == CDOM_THERMAL && quantity >= 0 && quantity <= 3);
     if (!valid_source || cmp < 0 || cmp > 1 || action < CACTION_SHUTDOWN || action > CACTION_FAN ||
-        (minutes < 0 || minutes > 60000) ||
+        !isfinite(unit) || unit < 0 || unit > HOLD_HOURS || floor(unit) != unit ||
+        !isfinite(duration) || duration < 0 || duration > (unit == HOLD_HOURS ? 1000 : 60000) ||
+        floor(duration) != duration ||
         (action == CACTION_FAN && (fan_percent < 0 || fan_percent > 100)) || !isfinite(threshold) ||
         threshold < 0 || threshold > 100000) {
         settings_unlock();
@@ -828,7 +876,8 @@ static esp_err_t api_cond_add(httpd_req_t *req)
     t.compare = cmp;
     t.action = (uint8_t)action;
     t.threshold = (float)threshold;
-    t.minutes = (uint16_t)minutes;
+    t.duration = (uint16_t)duration;
+    t.duration_unit = (uint8_t)unit;
     t.fan_percent = (uint8_t)fan_percent;
     c->cond_tasks[c->cond_count++] = t;
     uint32_t id = t.id;
@@ -1249,6 +1298,7 @@ static esp_err_t reg(const char *uri, httpd_method_t method, esp_err_t (*handler
 esp_err_t web_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    boot_id = esp_random();
     cfg.stack_size = 10240;
     cfg.send_wait_timeout = 10;
     if (!access_init()) {
@@ -1280,6 +1330,7 @@ esp_err_t web_start(void)
     reg("/api/deck", HTTP_GET, api_deck_get);
     reg("/api/deck", HTTP_POST, api_deck_post);
     reg("/api/status", HTTP_GET, api_status);
+    reg("/api/events", HTTP_GET, api_events);
     reg("/api/settings", HTTP_GET, api_settings_get);
     reg("/api/settings", HTTP_POST, api_settings_post);
     reg("/api/power", HTTP_POST, api_power);

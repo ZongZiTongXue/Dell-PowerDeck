@@ -8,5 +8,5 @@ for name in ['driver/gpio.h','driver/i2c_master.h','hal/i2c_types.h','esp_log.h'
     path.write_text('/* test double defined in tests/control.c */\n')
 for target in ('control','migration','poll'):
     exe=f'build/{target}_test'+('.exe' if os.name=='nt' else '')
-    subprocess.run([os.environ.get('ZIG','zig'),'cc','-Imain','-I'+str(stub),f'tests/{target}.c','main/telemetry.c','-o',exe],check=True)
+    subprocess.run([os.environ.get('ZIG','zig'),'cc','-Imain','-I'+str(stub),f'tests/{target}.c','main/telemetry.c','main/event_text.c','main/alarms.c','-o',exe],check=True)
     subprocess.run([exe],check=True)

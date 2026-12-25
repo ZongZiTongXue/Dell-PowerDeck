@@ -382,7 +382,8 @@ static void poll_task(void *arg)
                 if (!suspect && n == 0 && (!vout || d.vout_mode < 0)) break;
             }
             bool refresh = !prev.online || had_ext != cfg.extended ||
-                           (!prev.mfr_model[0] && (uint32_t)(start / 1000) - last_id >= 60000);
+                           (!prev.mfr_model[0] && (uint32_t)(start / 1000) - last_id >=
+                            (psu_recovery_seconds() >= 0 && psu_ctrl_ac_ok() ? 2500u : 60000u));
             identity(&d, &prev, refresh, cfg.extended);
             if (cfg.extended && !refresh && running && !was_running) d.fan_config = byte_or_missing(0x3A);
             was_running = running;

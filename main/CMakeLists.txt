@@ -12,6 +12,8 @@ idf_component_register(
         "system_info.c"
         "telemetry.c"
         "alarms.c"
+        "events.c"
+        "event_text.c"
         "settings.c"
         "wifi_mgr.c"
         "sched.c"

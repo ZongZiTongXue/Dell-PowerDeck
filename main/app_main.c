@@ -178,6 +178,7 @@ static bool run_startup(deck_settings_t cfg, bool *temporary_ap)
         if (fault) {
             s.state = PSU_STATE_FAULT;
             s.alarm = 0x10000u | fault;
+            events_alarm(s.alarm, &s.pm, psu_ctrl_alert());
             s.elapsed = now - boot.start;
             if (!s.popup || phase == BOOT_DONE || now - frame >= 60) {
                 s.popup = true;
@@ -245,6 +246,7 @@ void app_main(void)
     }
 
     settings_init();
+    events_init();
     sched_init();
 
     psu_ctrl_init(); /* safe default: PS_ON=0, PS_KILL=0 (PSU off) */
@@ -263,6 +265,23 @@ void app_main(void)
     if (!cold) cfg.self_test = false; // A software restart, OTA or watchdog must not energize the load.
     if (pmbus_start() != ESP_OK) ESP_LOGE(TAG, "PMBus task unavailable");
     bool allow_start = run_startup(cfg, &temporary_ap);
+    if (start && allow_start && !psu_ac_qualified()) {
+        // On a cold start the panel can receive standby power before AC_OK rises.
+        // Give the PSU a bounded settling window without latching a standby interruption.
+        uint32_t began = now_ms();
+        while (now_ms() - began < 3000 && psu_ctrl_state() == PSU_STATE_OFF) {
+            psu_ctrl_tick();
+            if (gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL) {
+                allow_start = false;
+                break;
+            }
+            pmbus_data_t pm;
+            pmbus_snapshot(&pm);
+            psu_supervise(&pm, false);
+            if (psu_auto_ready(&pm)) break;
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
     psu_finish_startup();
     if (start && allow_start) {
         // Keep servicing the GPIO state machine before Wi-Fi initialization can delay it.
@@ -287,6 +306,7 @@ void app_main(void)
             vTaskDelay(pdMS_TO_TICKS(10));
         } while (requested || now_ms() - began < 3000);
         if (!cancelled && !requested) psu_inhibit_start();
+        if (psu_ctrl_state() == PSU_STATE_ON) events_add((event_t){.kind = EV_RESTORED});
     }
     s_button.blocked = true; // Require a stable release before accepting any operating gesture.
     s_button.changed = now_ms();
@@ -375,7 +395,8 @@ static void run_controller(deck_settings_t cfg)
     psu_state_t press_state = PSU_STATE_OFF;
     uint32_t press_alarm = 0;
     uint16_t press_ms = cfg.hold_ms;
-    bool press_cancelled = false;
+    bool press_cancelled = false, wifi_pending = false;
+    uint32_t notice_start = 0, event_start = 0;
     for (;;) {
         psu_ctrl_tick();
         if (psu_ctrl_take_int_event()) pmbus_refresh();
@@ -422,6 +443,10 @@ static void run_controller(deck_settings_t cfg)
             activity = now;
         }
         uint32_t alarm = alarm_code(&s.pm, psu_ctrl_fault(), psu_ctrl_alert());
+        events_alarm(alarm, &s.pm, psu_ctrl_alert());
+        if (event_sticky(&s.event) && (s.state == PSU_STATE_ON || s.state == PSU_STATE_STARTING))
+            s.event.kind = EV_NONE;
+        if (s.event.kind && !event_sticky(&s.event) && now - event_start >= 4000) s.event.kind = EV_NONE;
         bool standby = cfg.standby_eco && s.state == PSU_STATE_OFF && !alarm && !s.maintenance;
         update_cpu_policy(standby);
         bool alarm_changed = s.alarm != alarm;
@@ -454,11 +479,18 @@ static void run_controller(deck_settings_t cfg)
         if (s_button.down &&
             (s.state != press_state || alarm != press_alarm || s.maintenance || press_ms != cfg.hold_ms))
             press_cancelled = true;
-        s.hold = press_cancelled ? 0 : button_progress(&s_button, now, cfg.hold_ms);
+        s.hold = press_cancelled || (event_sticky(&s.event) && !s.popup) ? 0 : button_progress(&s_button, now, cfg.hold_ms);
         if (s_button.down) activity = now;
         if (ev && !s.maintenance && !alarm_changed) {
             activity = now;
-            if (ev == BTN_HOLD && !press_cancelled) {
+            s.wifi_notice = false;
+            if (!s.popup && event_sticky(&s.event)) {
+                // Acknowledge only. Neither a held key nor a tap can re-energize the load.
+                if (ev == BTN_CLICK) {
+                    s.event.kind = EV_NONE;
+                    since = now;
+                }
+            } else if (ev == BTN_HOLD && !press_cancelled) {
                 if (s.state == PSU_STATE_ON || s.state == PSU_STATE_STARTING)
                     psu_ctrl_request_off();
                 else if (s.state == PSU_STATE_FAULT || (s.popup && alarm)) {
@@ -479,10 +511,20 @@ static void run_controller(deck_settings_t cfg)
                            now, &since);
             }
         }
-        if (cfg.cycle_s && !s.saver && !s.popup && !s_button.down && !s_button.clicks &&
+        if (cfg.cycle_s && !s.event.kind && !s.wifi_notice && !s.saver && !s.popup && !s_button.down && !s_button.clicks &&
             now - since >= cfg.cycle_s * 1000u)
             select_page(&s, screen_step(&s, 1), now, &since);
         sched_tick(now, &s.pm, s.state == PSU_STATE_ON);
+        event_t next;
+        if (events_take(&next) && !event_sticky(&s.event)) {
+            s.event = next;
+            event_start = since = activity = now;
+            s.saver = 0;
+            if (event_sticky(&next)) {
+                s_button.clicks = 0;
+                if (s_button.down || s_button.raw) s_button.blocked = true;
+            }
+        }
         // Slow down rendering only after inactivity. Button feedback and alerts stay responsive.
         uint32_t frame_ms = standby && now - activity > 5000 && !s_button.down && !ev && jump < 0
                                 ? (s.saver ? 500 : 200) : 100;
@@ -495,9 +537,20 @@ static void run_controller(deck_settings_t cfg)
             s.elapsed = now - since;
             s.ac_ok = psu_ctrl_ac_ok();
             s.pwr_ok = psu_ctrl_pwr_ok();
-            if (s.page == PAGE_NET && !s.saver) {
+            {
+                // Detect a new STA address even on the home page or in the screensaver.
                 wifi_status_t wifi;
                 wifi_mgr_get_status(&wifi);
+                if (strcmp(s.sta_ip, wifi.sta_ip)) {
+                    wifi_pending = wifi.sta_connected && wifi.sta_ip[0];
+                    s.wifi_notice = false;
+                }
+                if (s.wifi_notice && (now - notice_start >= 4000 || jump >= 0)) s.wifi_notice = false;
+                if (wifi_pending && !s.popup && !s.maintenance && !s.event.kind && !s_button.down) {
+                    s.wifi_notice = true;
+                    wifi_pending = false;
+                    activity = since = notice_start = now;
+                }
                 s.network_started = wifi.started;
                 s.sta_enabled = wifi.sta_ssid[0] != 0;
                 bool use_sta = wifi.sta_ip[0] || !wifi.ap_ip[0];
@@ -511,7 +564,7 @@ static void run_controller(deck_settings_t cfg)
                 prev_brightness = level;
             }
             s.idle_ms = now - activity;
-            s.saver = s.state == PSU_STATE_OFF && !s.maintenance && !s.alarm && !s_button.down &&
+            s.saver = !s.event.kind && !s.wifi_notice && s.state == PSU_STATE_OFF && !s.maintenance && !s.alarm && !s_button.down &&
                               !s_button.clicks && cfg.saver_s && s.idle_ms >= cfg.saver_s * 1000u
                           ? cfg.saver_mode
                           : 0;

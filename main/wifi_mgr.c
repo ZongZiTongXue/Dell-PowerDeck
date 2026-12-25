@@ -56,11 +56,12 @@ const char *wifi_mgr_id(void)
 }
 bool wifi_mgr_clock_ready(void)
 {
-    return s_sta_connected && s_synced;
+    // SNTP disciplines the system clock. Link loss does not reset that clock.
+    return s_synced;
 }
 static void synced(struct timeval *tv)
 {
-    s_synced = s_sta_connected && tv->tv_sec >= 1704067200;
+    s_synced = tv->tv_sec >= 1704067200;
 }
 static void retry(void *arg)
 {
@@ -101,7 +102,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         case WIFI_EVENT_STA_DISCONNECTED: {
             wifi_event_sta_disconnected_t *ev = (wifi_event_sta_disconnected_t *)data;
             s_sta_connected = false;
-            s_synced = false;
             if (!s_have_sta) break;
             s_sta_ip[0] = '\0';
             select_fallback_ap(true);
@@ -136,7 +136,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             break;
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
-        s_sta_connected = s_synced = false;
+        s_sta_connected = false;
         s_sta_ip[0] = '\0';
         select_fallback_ap(true);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {

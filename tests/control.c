@@ -86,8 +86,15 @@ bool power_memory_save(uint8_t state) {
     record = state;
     return true;
 }
-static int input_ack_count;
-bool pmbus_ack_input_loss(const pmbus_data_t *sample) { ++input_ack_count; return true; }
+static int input_ack_count, unavailable = 4;
+bool pmbus_ack_input_loss(const pmbus_data_t *sample) {
+    if (unavailable > 0) { --unavailable; return false; }
+    ++input_ack_count;
+    return true;
+}
+#include "events.h"
+static event_t last_event;
+void events_add(event_t e) { last_event = e; }
 #include "psu_ctrl.c"
 #include "startup.c"
 static bool clock_ready;
@@ -345,7 +352,7 @@ int main(void)
     sched_tick(19000, &pm, true);
     assert(command == 0);
     cfg.cond_count = 1;
-    cfg.cond_tasks[0].minutes = 1;
+    cfg.cond_tasks[0].duration = 1;
     sched_tick(20000, &pm, true);
     sched_tick(79000, &pm, true);
     assert(command == 0);
@@ -361,7 +368,7 @@ int main(void)
                                       .quantity = CQUANT_POWER,
                                       .compare = CCMP_LE,
                                       .threshold = 10,
-                                      .minutes = 1,
+                                      .duration = 1,
                                       .enabled = true};
     sched_init();
     sched_tick(1000, &pm, true);
@@ -377,6 +384,11 @@ int main(void)
     advance(1);
     assert(psu_ctrl_state() == PSU_STATE_ON);
     sched_tick(100000, &pm, true);
+    assert(last_event.kind == EV_CONDITION && last_event.measured == 5 && last_event.metric == 11);
+    cond_task_t seconds = {.duration = 3, .duration_unit = HOLD_SECONDS};
+    assert(duration_seconds(&seconds) == 3);
+    seconds.duration_unit = HOLD_HOURS;
+    assert(duration_seconds(&seconds) == 10800);
     advance(1);
     off();
     cfg.cond_count = 0;
@@ -413,6 +425,7 @@ int main(void)
     assert(psu_limit_seconds() == 1 && gpio[1]);
     advance(1);
     psu_output_limit(1);
+    assert(last_event.kind == EV_LIMIT);
     assert(psu_limit_reached() && psu_output_seconds() == 60);
     off();
     advance(1);
@@ -535,10 +548,22 @@ int main(void)
         if (i == 5) {
             assert(psu_ctrl_state() == PSU_STATE_STARTING);
             gpio[7] = 1; advance(0); advance(100);
-            assert(psu_ctrl_state() == PSU_STATE_ON && record == MEMORY_LOCK);
+            assert(psu_ctrl_state() == PSU_STATE_ON && record == MEMORY_ON);
             gpio[0] = gpio[7] = 0; advance(0); advance(100);
-            assert(psu_recovery_seconds() == -1 && record == MEMORY_LOCK);
+            assert(psu_recovery_seconds() == 0 && record == MEMORY_ON);
             gpio[0] = 1; advance(0); advance(100);
+            pm.started_ms = pm.sampled_ms = ms;
+            psu_supervise(&pm, false);
+            assert(psu_recovery_seconds() > 5 && strstr(psu_recovery_wait(), "保护"));
+            off();
+            advance(30000);
+            pm.started_ms = pm.sampled_ms = ms;
+            psu_supervise(&pm, false);
+            assert(psu_ctrl_state() == PSU_STATE_STARTING);
+            gpio[7] = 1; advance(0); advance(100);
+            assert(psu_ctrl_state() == PSU_STATE_ON && record == MEMORY_ON);
+            psu_ctrl_request_off();
+            gpio[7] = 0; advance(0); advance(100);
         }
         policy.ac_recover = 1;
         psu_ctrl_clear_fault();
@@ -552,7 +577,10 @@ int main(void)
     }
     gpio[0] = 0; advance(0); advance(100);
     assert(psu_recovery_seconds() == -1 && record == MEMORY_OFF);
-    gpio[0] = 1; advance(0); advance(100); psu_ctrl_clear_fault();
+    gpio[0] = 1; advance(0); advance(100);
+    pm.started_ms = pm.sampled_ms = ms;
+    psu_supervise(&pm, false);
+    assert(psu_ctrl_state() == PSU_STATE_OFF && record == MEMORY_OFF); off();
     assert(psu_ctrl_request_on());
     gpio[7] = 1; advance(0); advance(100);
     pm.status_word = 0x4000;
@@ -586,6 +614,11 @@ int main(void)
     pm.status_word = 0x284a;
     psu_supervise(&pm, false); off();
     assert(strstr(psu_recovery_wait(), "输入"));
+    for (int i = 0; i < 4; ++i) {
+        advance(1000); pm.started_ms = pm.sampled_ms = ms;
+        psu_supervise(&pm, false); off();
+        assert(!input_ack_count);
+    }
     advance(1000); pm.started_ms = pm.sampled_ms = ms;
     psu_supervise(&pm, false); off();
     assert(input_ack_count == 1 && strstr(psu_recovery_wait(), "复核"));
@@ -604,6 +637,11 @@ int main(void)
     fail_record = true;
     assert(!psu_ctrl_request_on() && psu_ctrl_fault() == PSU_FAULT_STORAGE);
     off();
+    sched_countdown_set(1);
+    ms += 999; sched_tick(ms, &pm, false);
+    assert(s_cd_active);
+    ms++; sched_tick(ms, &pm, false);
+    assert(!s_cd_active && last_event.kind == EV_COUNTDOWN);
     puts("PASS AC recovery interlocks, cooldown, cancellation, overcurrent, cold boot, fast boot, memory");
     puts("PASS GPIO sequencing, debounce, interrupt, fault latch, OTA, condition timer, overnight schedule");
 }

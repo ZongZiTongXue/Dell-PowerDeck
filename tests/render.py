@@ -7,7 +7,7 @@ lib=Path('components/u8g2/clib')
 Path('build').mkdir(exist_ok=True)
 exe='build/screen_test'+('.exe' if os.name=='nt' else '')
 files=[str(f) for f in lib.glob('*.c') if f.stem!="u8g2_d_setup" and f.stem.startswith(('u8g2_', 'u8x8_')) and (not f.stem.startswith('u8x8_d_') or 'ssd1306_128x64_noname' in f.stem)]
-subprocess.run([os.environ.get('ZIG','zig'),'cc','-O1','-ffunction-sections','-fdata-sections','-DU8X8_WITH_USER_PTR','-DU8G2_16BIT','-Imain','-I'+str(lib),'tests/host.c','main/button.c','main/telemetry.c','main/alarms.c','main/screen.c',*files,'-o',exe],check=True)
+subprocess.run([os.environ.get('ZIG','zig'),'cc','-O1','-ffunction-sections','-fdata-sections','-DU8X8_WITH_USER_PTR','-DU8G2_16BIT','-Imain','-I'+str(lib),'tests/host.c','main/button.c','main/telemetry.c','main/alarms.c','main/event_text.c','main/screen.c',*files,'-o',exe],check=True)
 subprocess.run([exe],check=True)
 styles=['split','meter','window','pixel','matrix','flow']
 # Page IDs are stable across firmware releases. Display order is independent.
@@ -16,7 +16,7 @@ order=[0,7,6,11,10,2,1,3,5,4,8,9]
 faults=['E003','E001','E002','E004','E005','W002','W001','P100','P401','P301','P500','P700','E999']
 faults[0]='fault'
 frames={}
-for name in [s+'-'+p for s in styles for p in pages]+['pixel-example','pixel-wide','ota','reboot','ap-only','sta-down','matrix-rpm','matrix-na','recovery','P408','oc-trip','warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(72)]:
+for name in [s+'-'+p for s in styles for p in pages]+['connected','auto-off','auto-fan','pixel-example','pixel-wide','ota','reboot','ap-only','sta-down','matrix-rpm','matrix-na','recovery','P408','oc-trip','warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(72)]:
     raw=Path('build/'+name+'.oled').read_bytes()
     im=Image.new('RGB',(128,64),'#03070d')
     for y in range(64):
@@ -37,6 +37,8 @@ def sheet(names,filename,cols=3,scale=3):
     preview.save('docs/previews/'+filename+'.png')
 sheet([s+'-home' for s in styles]+['window-input','window-output','window-thermal','matrix-energy','flow-voltage','meter-status','split-id','pixel-net','window-system','window-about','hold','warning','fault','estimated','offline'],'oled')
 sheet([s+'-'+pages[p] for p in order for s in styles],'oled-pages',6,2)
+sheet(['pixel-'+pages[p] for p in order],'pixel-pages')
+sheet(['auto-off','auto-fan','connected'],'notifications')
 sheet(['boot','waiting','hold-output','passed','reset','release','nonlinear','meter-voltage','window-voltage'],'startup')
 animation = [frames['sleep-step'+str(i)].resize((512,256),Image.Resampling.NEAREST) for i in range(72)]
 animation[0].save('docs/previews/sleep.gif',save_all=True,append_images=animation[1:],duration=800,loop=0)

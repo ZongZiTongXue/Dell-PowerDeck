@@ -261,7 +261,7 @@ int main(void)
     s.cfg.hold_ms = 2000;
     s.sys = (system_info_t){.chip = "ESP32-C3 r0.4",
                             .chip_temp = 47.5f,
-                            .version = "2.5.1",
+                            .version = "3.0.0",
                             .date = "Dec 23 2026",
                             .uptime = 112932,
                             .free_heap = 141024};
@@ -441,6 +441,20 @@ int main(void)
         frame(&g, names[i]);
     }
     s.boot = BOOT_DONE;
+    s.wifi_notice = true;
+    strcpy(s.ssid, "PowerDeck-Lab");
+    strcpy(s.sta_ip, "192.168.100.123");
+    screen_draw(&g, &s);
+    frame(&g, "connected");
+    s.wifi_notice = false;
+    s.pwr_ok = false;
+    s.event = (event_t){.kind = EV_CONDITION, .metric = 3, .threshold = 250};
+    screen_draw(&g, &s);
+    frame(&g, "auto-off");
+    s.event = (event_t){.kind = EV_FAN, .metric = 5, .threshold = 45, .fan = 80};
+    screen_draw(&g, &s);
+    frame(&g, "auto-fan");
+    s.event.kind = EV_NONE;
     s.page = PAGE_STATUS;
     s.maintenance = MAINT_OTA;
     screen_draw(&g, &s);

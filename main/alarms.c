@@ -9,6 +9,7 @@ typedef struct {
     alarm_info_t info;
 } alarm_rule_t;
 
+// Append only. DETAIL_BASE + row is also stored in the v1 fault journal.
 static const alarm_rule_t rules[] = {
     {0x2008, ST_INPUT, 0x80, {"P101", "AC 输入过压", "请检查交流供电"}},
     {0x2008, ST_INPUT, 0x10, {"P102", "AC 输入欠压", "请检查交流供电"}},
@@ -63,12 +64,19 @@ static const alarm_rule_t rules[] = {
 #define DETAIL_BASE 0x50000u
 #define RULE_COUNT (sizeof rules / sizeof *rules)
 
-uint32_t alarm_code(const pmbus_data_t *d, psu_fault_t fault, bool alert)
+unsigned alarm_scan(const pmbus_data_t *d, bool alert, uint32_t *codes, unsigned capacity)
 {
-    if (fault) return 0x10000u | fault;
-    if (!d->online && d->polls >= 2) return 0x30000;
+    if (!capacity) return 0;
+    if (!d->online && d->polls >= 2) {
+        codes[0] = 0x30000;
+        return 1;
+    }
+    unsigned count = 0;
     const int word = d->status_valid ? d->status_word : d->status[ST_BYTE];
-    if (word == 0xffff || (!d->status_valid && word == 0xff)) return 0x0100;
+    if (word == 0xffff || (!d->status_valid && word == 0xff)) {
+        codes[0] = 0x0100;
+        return 1;
+    }
     // OFF, PG# and BUSY are normal in standby. Some D495 units keep CML set
     // for unsupported commands. Keep those in diagnostics unless PS_INT_L asserts.
     unsigned flags = word >= 0 ? (unsigned)word : 0;
@@ -79,12 +87,21 @@ uint32_t alarm_code(const pmbus_data_t *d, psu_fault_t fault, bool alert)
         if (r->reg == ST_CML && !alert && !(r->bit & 0x39)) continue;
         if (d->status_valid && !(flags & r->summary)) continue;
         if (word >= 0 && !(r->summary & 0xff00) && !(flags & r->summary)) continue;
-        return DETAIL_BASE + i;
+        codes[count++] = DETAIL_BASE + i;
+        if (count == capacity) return count;
     }
+    if (count) return count;
     unsigned mask = flags & 0xF73Du;
-    if (mask) return mask;
-    if (alert) return 0x20000;
-    return 0;
+    if (mask || alert) codes[count++] = mask ? mask : 0x20000;
+    return count;
+}
+
+uint32_t alarm_code(const pmbus_data_t *d, psu_fault_t fault, bool alert)
+{
+    if (fault) return 0x10000u | fault;
+    uint32_t code = 0;
+    alarm_scan(d, alert, &code, 1);
+    return code;
 }
 
 alarm_info_t alarm_info(uint32_t code)

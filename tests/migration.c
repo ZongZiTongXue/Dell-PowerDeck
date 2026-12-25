@@ -28,10 +28,12 @@ typedef int esp_err_t, nvs_handle_t, SemaphoreHandle_t;
 static struct {
     size_t size;
     uint8_t buf[512];
-} mem[6];
+} mem[8];
 static bool fail_write;
 static int key_index(const char *name)
 {
+    if (!strcmp(name, "actions1")) return 6;
+    if (!strcmp(name, "faults1")) return 7;
     if (!strcmp(name, "output")) return 5;
     if (!strcmp(name, "cooling")) return 4;
     if (!strcmp(name, "cfg")) return 0;
@@ -70,8 +72,36 @@ static int nvs_erase_all(int h)
     return 0;
 }
 #include "settings.c"
+#include "events.c"
+static bool synced;
+bool wifi_mgr_clock_ready(void) { return synced; }
 int main(void)
 {
+    events_init();
+    pmbus_data_t status = {.online = true, .status_valid = true, .status_word = 0x200c};
+    status.status[ST_TEMP] = 0x80;
+    status.status[ST_INPUT] = 0x10;
+    events_alarm(0x10003, &status, false);
+    events_alarm(0x10003, &status, false);
+    event_list_t log;
+    events_read(true, &log);
+    assert(log.count == 3 && !log.rows[0].utc);
+    events_alarm(0, NULL, false);
+    synced = true;
+    events_alarm(0x10003, NULL, false);
+    for (unsigned i = 0; i < 24; i++) events_add((event_t){.kind = EV_FAN, .id = i});
+    events_flush(100);
+    memset(lists, 0, sizeof lists);
+    events_init();
+    events_read(true, &log);
+    assert(log.count == 4 && log.rows[0].utc >= 1704067200);
+    events_read(false, &log);
+    assert(log.count == 20 && log.rows[19].id == 4 && log.rows[0].id == 23);
+    events_add((event_t){.kind = EV_CONDITION});
+    events_add((event_t){.kind = EV_FAN});
+    event_t n;
+    assert(events_take(&n) && event_sticky(&n) && !events_take(&n));
+    puts("PASS event persistence, unsynced clock, deduplication, rollover, shutdown priority");
     settings_init();
     assert(!deck_get().boot_mode && !deck_get().fast_boot && !deck_get().ac_recover && deck_get().ac_delay == 5);
     assert(power_memory_read() == MEMORY_OFF && power_memory_save(MEMORY_ON));
@@ -148,6 +178,9 @@ int main(void)
                           .brightness = 69,
                           .auto_power_on = true};
     old.period_tasks[0].id = 1;
+    ((uint8_t *)&old.cond_tasks[0])[14] = 1;
+    old.cond_tasks[0].duration = 3;
+    assert(old.cond_tasks[0].enabled && duration_seconds(&old.cond_tasks[0]) == 180);
     old.cond_tasks[0].threshold = 124.75f;
     calibration_t cal = {.vout = .391f, .iin = .11f};
     nvs_set_blob(1, "cfg", &old, sizeof old);

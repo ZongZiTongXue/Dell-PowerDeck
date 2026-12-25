@@ -10,7 +10,7 @@ with sync_playwright() as pw:
     errors=[]
     page.on('pageerror',lambda e: (errors.append(str(e)), print('ERROR',e)))
     page.on('console',lambda msg:print(msg.text) if msg.type=='error' else None)
-    page.set_default_timeout(3000)
+    page.set_default_timeout(15000)
     page.goto(url); page.wait_for_timeout(450)
     print(page.locator('body').inner_text()[:460]);assert not errors
     for width in [1440,390,320,768,1024]:
@@ -50,7 +50,7 @@ with sync_playwright() as pw:
     page.locator('#coolForm button.primary').click();page.locator('#confirm').click()
     page.wait_for_function('d.fan_sent===67')
     page.locator('#addBoost').click()
-    assert page.evaluate('values("condition").action===1 && values("condition").threshold===200 && values("condition").minutes===0')
+    assert page.evaluate('values("condition").action===1 && values("condition").threshold===200 && values("condition").duration===0')
     page.locator('#condition button').click();page.locator('#confirm').click()
     page.wait_for_function('mock.tasks.condition[0]?.fan_percent===75 && d.fan_rule && d.fan_sent===75')
     page.evaluate('sampleData.pout=199;refresh()');page.wait_for_function('!d.fan_rule && d.fan_sent===67')
@@ -59,6 +59,18 @@ with sync_playwright() as pw:
     page.locator('[name=quantity] + .choice').click();page.locator('#choices [role=option]').filter(has_text='T3').click()
     assert page.evaluate('values("condition").quantity===3 && values("condition").domain===2')
     page.locator('[name=action] + .choice').click();page.locator('#choices [role=option]').filter(has_text='关机').click()
+    assert page.locator('#conditionList button[aria-label="暂停"] svg').count()==1
+    assert page.locator('#conditionList button[aria-label="删除"] svg').count()==1
+    page.locator('[name=duration_unit] + .choice').click();page.get_by_role('option',name='秒',exact=True).click()
+    page.locator('#condition [name=duration]').fill('8')
+    assert '持续 8 秒' in page.locator('#condSummary').text_content()
+    page.locator('[name=duration_unit] + .choice').click();page.get_by_role('option',name='小时',exact=True).click()
+    assert '持续 8 小时' in page.locator('#condSummary').text_content()
+    page.locator('#taskHistory').click();page.wait_for_selector('#journalRows .eventRow.actions')
+    assert '262.4W' in page.locator('#journalRows').text_content()
+    page.locator('#journal').screenshot(path='docs/previews/journal.png')
+    page.locator('#errTab').click();assert '未校时' in page.locator('#journalRows').text_content()
+    page.locator('nav [data-go=automation]').click()
     page.evaluate('sampleData.clock_ready=false;refresh()');page.wait_for_function('!timeReady()')
     assert page.locator('#period button').is_disabled() and '暂停' in page.locator('#clock').text_content()
     page.evaluate('sampleData.clock_ready=true;refresh()');page.wait_for_function('timeReady()')

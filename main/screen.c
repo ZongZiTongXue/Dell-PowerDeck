@@ -247,20 +247,22 @@ static void window(u8g2_t *g, const screen_t *s)
 }
 
 // Five-by-seven digits doubled on the pixel grid. Each row occupies exactly one 16 px band.
-static void pixel_value(u8g2_t *g, const screen_t *s, int row, float value, const char *unit)
+static void pixel_digits(u8g2_t *g, const screen_t *s, int row, const char *buf, const char *unit)
 {
     static const uint8_t digits[][7] = {
         {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31}, {30,1,1,14,1,1,30},
         {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30}, {6,8,16,30,17,17,14}, {31,1,2,4,8,8,8},
         {14,17,17,14,17,17,14}, {14,17,17,15,1,2,12}, {0,0,0,31,0,0,0},
     };
-    char buf[32];
-    number(buf, value, 2, "");
-    int y = 1 + 16 * row, x = strlen(buf) == 7 ? 43 : 45;
+    int y = 1 + 16 * row, x = 44;
     u8g2_SetFont(g, TINY);
-    u8g2_DrawStr(g, 121, y + 13, unit);
-    if (strlen(buf) > 7) {
-        line_band(g, s, x, 74, y + 11, buf, 0, y, y + 14);
+    if (!strcmp(unit, "℃")) u8g2_SetFont(g, BODY);
+    int end = 128 - u8g2_GetUTF8Width(g, unit);
+    u8g2_DrawUTF8(g, end, y + 12, unit);
+    u8g2_SetFont(g, TINY);
+    if (strspn(buf, "0123456789.-") != strlen(buf) ||
+        (int)strlen(buf) * 12 - (strchr(buf, '.') ? 6 : 0) > end - x) {
+        line_band(g, s, x, end - x - 1, y + 11, buf, 0, y, y + 14);
         return;
     }
     for (const char *p = buf; *p; ++p) {
@@ -275,6 +277,63 @@ static void pixel_value(u8g2_t *g, const screen_t *s, int row, float value, cons
                 if (glyph[j] & (16 >> i)) u8g2_DrawBox(g, x + 2*i, y + 2*j, 2, 2);
         x += 12;
     }
+}
+
+static void pixel_value(u8g2_t *g, const screen_t *s, int row, float value, const char *unit)
+{
+    char buf[32];
+    number(buf, value, 2, "");
+    pixel_digits(g, s, row, buf, unit);
+}
+
+static void pixel_header(u8g2_t *g, const screen_t *s)
+{
+    static const char *const name[] = {"HOME", "ENERGY", "COOLING", "STATUS", "PSU ID", "NETWORK",
+        "INPUT", "OUTPUT", "SYSTEM", "ABOUT", "VOLTAGE", "SESSION"};
+    const char *const state[] = {"OFF", "WAIT", "ON", "ERR"};
+    char n[8];
+    snprintf(n, sizeof n, "%02u", position(s) + 1);
+    u8g2_SetFont(g, TINY);
+    u8g2_DrawBox(g, 0, 1, 17, 12);
+    u8g2_SetDrawColor(g, 0);
+    u8g2_DrawStr(g, 3, 11, n);
+    u8g2_SetDrawColor(g, 1);
+    u8g2_DrawStr(g, 22, 11, name[s->page]);
+    for (int i = 68; i < 98; i += 5) u8g2_DrawBox(g, i, 6, 3, 3);
+    line(g, s, 100, 28, 11, state[s->state], 2);
+    u8g2_DrawHLine(g, 0, 14, 128);
+}
+
+static void pixel_pair(u8g2_t *g, const screen_t *s, int row, const char *value)
+{
+    static const char *const fields[PAGE_COUNT][3] = {
+        [PAGE_ENERGY] = {"EFF", "PEAK", "TOTAL"}, [PAGE_THERMAL] = {"T1/2", "T3", "FAN"},
+        [PAGE_STATUS] = {"POWER", "BUS", "CODE"}, [PAGE_ID] = {"BRAND", "MODEL", "S/N"},
+        [PAGE_NET] = {"MODE", "WI-FI", "IP"}, [PAGE_INPUT] = {"VOLT", "AMP", "WATT"},
+        [PAGE_OUTPUT] = {"VOLT", "AMP", "WATT"}, [PAGE_SYSTEM] = {"UP", "CHIP", "FREE"},
+        [PAGE_ABOUT] = {"FW", "BUILD", "CPU"}, [PAGE_VOLTAGE] = {"IN", "OUT", "MODE"},
+        [PAGE_SESSION] = {"LAST", "UP", "LEFT"}};
+    int y = 16 + 16 * row;
+    u8g2_SetFont(g, TINY);
+    const char *name = s->page == PAGE_SESSION && row == 0 && s->state == PSU_STATE_ON ? "NOW" : fields[s->page][row];
+    u8g2_DrawStr(g, 0, y + 11, name);
+    u8g2_DrawBox(g, 35, y + 5, 2, 2);
+    u8g2_DrawBox(g, 35, y + 10, 2, 2);
+    size_t n = strspn(value, "0123456789.-");
+    const char *unit = value + n;
+    if (*unit == ' ') unit++;
+    if (n && n < 12 && (!strcmp(unit,"V") || !strcmp(unit,"A") || !strcmp(unit,"W") ||
+        !strcmp(unit,"Wh") || !strcmp(unit,"%") || !strcmp(unit,"℃") || !strcmp(unit,"RPM") || !strcmp(unit,"KiB"))) {
+        char num[12];
+        memcpy(num, value, n);
+        num[n] = 0;
+        pixel_digits(g, s, row + 1, num, unit);
+        return;
+    }
+    if (s->page == PAGE_NET && !row) value = *s->sta_ip ? "STA ONLINE" : *s->ap_ip ? "AP MODE" : "OFFLINE";
+    if (s->page == PAGE_SESSION && row == 2 && !s->cfg.max_minutes) value = "NO LIMIT";
+    for (const char *p = value; *p; p++) if ((unsigned char)*p >= 128) { u8g2_SetFont(g, BODY); break; }
+    line_band(g, s, 44, 84, y + 12, *value ? value : "--", 0, y, y + 16);
 }
 
 static void pixel(u8g2_t *g, const screen_t *s)
@@ -364,11 +423,8 @@ static void pair(u8g2_t *g, const screen_t *s, int row, const char *label, const
         if (!row) u8g2_DrawVLine(g, 43, 20, 38);
         break;
     case STYLE_PIXEL:
-        x = 10;
-        sep = 49;
-        u8g2_DrawBox(g, 0, y - 8, 3, 8);
-        u8g2_DrawBox(g, 3, y - 6, 3, 4);
-        break;
+        pixel_pair(g, s, row, value);
+        return;
     case STYLE_METER:
         // Leave a blank pixel on either side of each separator.
         break;
@@ -406,7 +462,8 @@ void screen_duration(char out[24], uint32_t seconds)
 static void details(u8g2_t *g, const screen_t *s)
 {
     const pmbus_data_t *d = &s->pm;
-    header(g, s, titles[s->page]);
+    if (s->cfg.style == STYLE_PIXEL) pixel_header(g, s);
+    else header(g, s, titles[s->page]);
     char b[64], a[32], c[32];
     switch (s->page) {
     case PAGE_INPUT:
@@ -536,7 +593,9 @@ static void dialog(u8g2_t *g, const screen_t *s)
     u8g2_SetFont(g, BODY);
     u8g2_DrawRFrame(g, 1, 17, 126, 47, 3);
     bool restored = s->recovery && s->ac_ok;
-    line(g, s, 5, 118, 30, restored ? "交流已恢复" : info.hint, 1);
+    const char *first = restored ? "交流已恢复" : info.hint;
+    if (s->ac_ok && s->recovery != 255 && s->recovery_wait && *s->recovery_wait) first = s->recovery_wait;
+    line(g, s, 5, 118, 30, first, 1);
     char state[32];
     if (s->recovery == 255)
         snprintf(state, sizeof state, "%s", s->recovery_wait && *s->recovery_wait ? s->recovery_wait : "等待交流恢复");
@@ -560,7 +619,8 @@ static void dialog(u8g2_t *g, const screen_t *s)
 static void loading(u8g2_t *g, const screen_t *s)
 {
     const char *label[] = {"",
-                           "正在初始化",
+                           s->progress < 25 ? "载入面板配置" : s->progress < 50 ? "检查交流信号" :
+                           s->progress < 75 ? (s->pm.online ? "电源通信正常" : "等待电源通信") : "准备仪表界面",
                            "等待输出就绪",
                            "已就绪",
                            "自检完成  已关断",
@@ -676,6 +736,29 @@ void screen_draw(u8g2_t *g, const screen_t *s)
         line(g, s, 0, 128, 36, ota ? "正在更新固件" : "正在重启", 1);
         u8g2_SetFont(g, BODY);
         line(g, s, 0, 128, 55, ota ? "请保持供电" : "请稍候", 1);
+    } else if (s->event.kind || s->wifi_notice) {
+        char title[32] = "联网成功", detail[96] = "", status[48] = "";
+        if (s->event.kind) {
+            event_text(&s->event, title, detail);
+            if (event_sticky(&s->event)) strcpy(status, s->pwr_ok ? "等待输出关断" : "输出已关断");
+            else if (s->event.kind == EV_FAN) {
+                if (s->event.fan) snprintf(status, sizeof status, "目标至少 %u%%", s->event.fan);
+                else strcpy(status, "电源自动调速");
+            }
+        } else {
+            snprintf(detail, sizeof detail, "%s", s->ssid);
+            snprintf(status, sizeof status, "%s", s->sta_ip);
+        }
+        u8g2_SetFont(g, BODY);
+        u8g2_DrawBox(g, 0, 0, 128, 15);
+        u8g2_SetDrawColor(g, 0);
+        line(g, s, 1, 126, 12, title, 1);
+        u8g2_SetDrawColor(g, 1);
+        line(g, s, 1, 126, 30, detail, 1);
+        if (!s->event.kind) u8g2_SetFont(g, TINY);
+        line(g, s, 0, 128, 45, status, 1);
+        u8g2_SetFont(g, BODY);
+        line(g, s, 0, 128, 61, !s->event.kind ? "网页后台地址" : event_sticky(&s->event) ? "单击收起" : s->event.kind == EV_FAN ? "以实际转速为准" : "", 1);
     } else if (s->saver) {
         if (s->saver == 1) screensaver(g, s->idle_ms);
         return;

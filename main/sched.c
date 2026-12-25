@@ -1,4 +1,5 @@
 #include "sched.h"
+#include "events.h"
 
 #include <string.h>
 #include <math.h>
@@ -6,6 +7,7 @@
 #include <time.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "psu_ctrl.h"
 #include "pmbus.h"
@@ -22,7 +24,7 @@ static uint32_t s_cond_since_ms[MAX_COND_TASKS];
 static bool s_cond_fired[MAX_COND_TASKS];
 
 static volatile bool s_cd_active;
-static volatile uint32_t s_cd_remaining;
+static int64_t s_cd_deadline_us;
 static portMUX_TYPE s_cd_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static fan_status_t fan = {.sent = -1};
@@ -146,7 +148,7 @@ void sched_notify_tasks_changed(void)
 void sched_countdown_set(uint32_t seconds)
 {
     taskENTER_CRITICAL(&s_cd_mux);
-    s_cd_remaining = seconds;
+    s_cd_deadline_us = esp_timer_get_time() + (int64_t)seconds * 1000000;
     s_cd_active = (seconds > 0);
     taskEXIT_CRITICAL(&s_cd_mux);
     ESP_LOGI(TAG, "countdown shutdown set: %lu s", (unsigned long)seconds);
@@ -156,7 +158,7 @@ void sched_countdown_cancel(void)
 {
     taskENTER_CRITICAL(&s_cd_mux);
     s_cd_active = false;
-    s_cd_remaining = 0;
+    s_cd_deadline_us = 0;
     taskEXIT_CRITICAL(&s_cd_mux);
     ESP_LOGI(TAG, "countdown shutdown cancelled");
 }
@@ -165,7 +167,8 @@ void sched_countdown_get(bool *active, uint32_t *remaining)
 {
     taskENTER_CRITICAL(&s_cd_mux);
     bool a = s_cd_active;
-    uint32_t r = s_cd_remaining;
+    int64_t left = s_cd_deadline_us - esp_timer_get_time();
+    uint32_t r = a && left > 0 ? (uint32_t)((left + 999999) / 1000000) : 0;
     taskEXIT_CRITICAL(&s_cd_mux);
     if (active) *active = a;
     if (remaining) *remaining = r;
@@ -187,6 +190,7 @@ static bool repeat_matches(uint8_t repeat, uint8_t weekdays, const struct tm *tm
 /* returns true if the task should be disabled after this firing */
 static bool fire_period_task(period_task_t *tk)
 {
+    events_add((event_t){.kind = tk->type == PTASK_ON ? EV_TIMER_ON : EV_TIMER_OFF, .id = tk->id});
     if (tk->type == PTASK_ON) {
         ESP_LOGI(TAG, "task #%lu: TIMER_ON -> power ON", (unsigned long)tk->id);
         psu_ctrl_post_on();
@@ -232,28 +236,23 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
         was_on = false;
     }
     if (psu_on) was_on = true;
-    uint32_t elapsed = (now_ms - s_last_ms) / 1000u;
-    if (!elapsed) return;
-    s_last_ms += elapsed * 1000u;
-
-    /* ---------- countdown auto shutdown ---------- */
+    // The deadline starts at the web request, not the scheduler's previous whole second.
     bool fire_cd = false;
     taskENTER_CRITICAL(&s_cd_mux);
-    if (s_cd_active) {
-        if (s_cd_remaining > elapsed) {
-            s_cd_remaining -= elapsed;
-        } else {
-            s_cd_remaining = 0;
-            s_cd_active = false;
-            fire_cd = true;
-        }
+    if (s_cd_active && esp_timer_get_time() >= s_cd_deadline_us) {
+        s_cd_active = false;
+        fire_cd = true;
     }
     taskEXIT_CRITICAL(&s_cd_mux);
     if (fire_cd) {
+        events_add((event_t){.kind = EV_COUNTDOWN});
         ESP_LOGI(TAG, "countdown reached 0 -> power OFF");
         psu_ctrl_post_off();
     }
 
+    uint32_t elapsed = (now_ms - s_last_ms) / 1000u;
+    if (!elapsed) return;
+    s_last_ms += elapsed * 1000u;
     /* ---------- time based tasks ---------- */
     time_t t = time(NULL);
     struct tm tm_now;
@@ -296,14 +295,20 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
                 ESP_LOGI(TAG, "condition task #%lu satisfied (%.2f, sustained timer started)",
                          (unsigned long)ct->id, v);
             }
-            if ((now_ms - s_cond_since_ms[i]) >= (uint32_t)ct->minutes * 60000u) {
+            if (now_ms - s_cond_since_ms[i] >= duration_seconds(ct) * 1000u) {
+                if (!s_cond_fired[i]) {
+                    events_add((event_t){.kind = ct->action == CACTION_FAN ? EV_FAN : EV_CONDITION,
+                        .id = ct->id, .threshold = ct->threshold, .measured = v, .duration = ct->duration,
+                        .unit = ct->duration_unit, .fan = ct->fan_percent,
+                        .metric = 2 * ct->domain + ct->quantity + 8 * ct->compare});
+                    s_cond_fired[i] = true;
+                }
                 if (ct->action == CACTION_FAN) {
                     if (ct->fan_percent > rule) rule = ct->fan_percent;
                     continue;
                 }
-                s_cond_fired[i] = true;
-                ESP_LOGI(TAG, "condition task #%lu held for %u min -> power OFF", (unsigned long)ct->id,
-                         (unsigned)ct->minutes);
+                ESP_LOGI(TAG, "condition task #%lu held for %u s -> power OFF", (unsigned long)ct->id,
+                         (unsigned)duration_seconds(ct));
                 psu_ctrl_post_off();
             }
         }
@@ -312,7 +317,9 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
         memset(s_cond_fired, 0, sizeof(s_cond_fired));
     }
 
+    bool failed = fan.failed;
     fan_tick(now_ms, pm, psu_on, rule);
+    if (!failed && fan.failed) events_add((event_t){.kind = EV_FAN_FAILED});
 
     if (time_valid && !psu_maintenance()) {
         app_settings_t *cfg = settings_get();
@@ -350,11 +357,13 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
                     }
                     s_period_last_min[i] = min_key;
                     ESP_LOGI(TAG, "task #%lu: PERIOD start -> power ON", (unsigned long)tk->id);
+                    events_add((event_t){.kind = EV_TIMER_ON, .id = tk->id});
                     psu_ctrl_post_on();
                 } else if (end_match) {
                     if (tk->repeat == PREPEAT_ONCE && !tk->fired) continue;
                     s_period_last_min[i] = min_key;
                     ESP_LOGI(TAG, "task #%lu: PERIOD end -> power OFF", (unsigned long)tk->id);
+                    events_add((event_t){.kind = EV_TIMER_OFF, .id = tk->id});
                     psu_ctrl_post_off();
                     if (tk->repeat == PREPEAT_ONCE) {
                         tk->fired = true;

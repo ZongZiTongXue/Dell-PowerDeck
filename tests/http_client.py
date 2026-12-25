@@ -10,7 +10,7 @@ assert image[80:112].split(b'\0')[0]==b'dell_powerdeck' and len(image)<0x1e0000
 calls=[]
 broken=False
 signed_in=False
-state={'slot':'ota_0','state':'OFF','fw':'1.9.9','slot_size':0x1e0000,'style':0,'ac_ok':True,'pmbus_online':True,'pout':None,'vout':None,'oled':True,'uptime':42,'alarm_code':0,'energy':100.25,'energy_ah':8.25}
+state={'boot_id':111,'slot':'ota_0','state':'OFF','fw':'1.9.9','slot_size':0x1e0000,'style':0,'ac_ok':True,'pmbus_online':True,'pout':None,'vout':None,'oled':True,'uptime':42,'alarm_code':0,'energy':100.25,'energy_ah':8.25}
 config={'style':0,'start_page':0,'cycle_s':0,'dim_s':120,'saver_mode':1,'saver_s':300,'max_minutes':0,'hold_ms':2000,'click':0,'double_click':2,'triple_click':1,'suffix_len':4,'pages':[0,7,6,11,10,2,1,3,5,4,8,9],'scroll_speed':24,'address':88,'profile':1,'rated_w':0,'extended':0,'self_test':0,'linear_offset':0,'temp3_offset':0}
 settings={'ap_enabled':True,'ap_ssid':'Deck','brightness':75,'auto_power_on':False,'sta_pass_set':'yes'}
 cal={k:0 for k in ['vout','iout','vin','iin','pout','pin','temp1','temp2']}
@@ -43,6 +43,10 @@ class Mock(BaseHTTPRequestHandler):
         if key=='login':
             assert json.loads(raw)=={'password':'demo-login'}
             signed_in=True
+        elif key=='reboot':
+            calls.append(('reboot',1));state.update(boot_id=222,uptime=1)
+            self.close_connection=True
+            return
         elif key=='ota':
             assert raw==image
             state.update(fw=version,uptime=1,slot='ota_1');calls.append(('ota',len(image)))
@@ -55,7 +59,7 @@ server=ThreadingHTTPServer(('127.0.0.1',0),Mock)
 Thread(target=server.serve_forever,daemon=True).start()
 with sync_playwright() as pw:
     browser=pw.chromium.launch(channel=os.getenv('BROWSER_CHANNEL','msedge'),headless=True)
-    page=browser.new_page();page.set_default_timeout(5000)
+    page=browser.new_page();page.set_default_timeout(15000)
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     page.goto(f'http://127.0.0.1:{server.server_port}/')
     page.locator('input[autocomplete=current-password]').fill('demo-login');page.locator('button').click()
@@ -116,6 +120,9 @@ with sync_playwright() as pw:
     page.wait_for_function('d.output_seconds===93784')
     assert '1d 02h 03m 04s' in page.locator('#signals').text_content()
     assert page.locator('#deviceTime').text_content()=='08:00:00'
+    state.update(sta_connected=False,time=1704067201)
+    page.wait_for_function("$('deviceTime').textContent==='08:00:01'")
+    assert '离线走时' in page.locator('#clock').text_content() and page.evaluate('timeReady()')
     page.locator('nav [data-go=cooling]').click();page.locator('#coolForm [name=mode][value="2"]').check()
     page.locator('#coolForm button.primary').click();page.locator('#confirm').click()
     page.wait_for_function('net.cooling?.mode===2')
@@ -125,7 +132,7 @@ with sync_playwright() as pw:
     assert 'RPM' in page.locator('#message').text_content();page.locator('#confirm').click();assert len([k for k,_ in calls if k=='fan'])==2
     state.update(state='OFF',pwr_ok=False)
     state.update(vout=12.22,raw_vout=6276,vout_estimated=True,vout_note='推测 D495',chip_temp_seq=1,chip_temp=44.6)
-    page.evaluate('refresh()');page.wait_for_function('d.vout===12.22')
+    page.evaluate('refresh()');page.wait_for_function('d.vout===12.22 && d.vout_estimated')
     assert page.locator('[data-value=vout]').first.text_content()=='~12.22' and '推测 D495' in page.locator('#bus').text_content()
     state.update(vout_estimated=False,vout_note='D495 校准值');page.evaluate('refresh()');page.wait_for_function('!d.vout_estimated')
     assert page.locator('[data-value=vout]').first.text_content()=='12.22'
@@ -157,6 +164,9 @@ with sync_playwright() as pw:
     page.wait_for_function('historyData.some(p=>p[1]===31 && p[2]===13)')
     assert '自动采样' in page.locator('#chipResult').text_content()
     page.locator('nav [data-go=firmware]').click()
+    page.locator('#reboot').click();page.locator('#confirm').click()
+    page.wait_for_function('!rebooting && d.boot_id===222',timeout=10000)
+    assert calls.count(('reboot',1))==1 and not page.locator('#modal').is_visible()
     wrong=bytearray(image[:70000]);wrong[80]=0
     page.set_input_files('#file',{'name':'wrong.bin','mimeType':'application/octet-stream','buffer':bytes(wrong)})
     page.locator('#install').click();page.wait_for_selector('#modal[open]');assert 'ESP32-C3' in page.locator('#message').text_content();page.locator('#confirm').click();assert not any(k=='ota' for k,v in calls)

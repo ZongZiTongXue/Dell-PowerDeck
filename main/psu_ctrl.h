@@ -38,6 +38,7 @@ const char *psu_ctrl_state_str(psu_state_t st);
 const char *psu_ctrl_fault_str(psu_fault_t f);
 
 bool psu_ctrl_ac_ok(void);
+bool psu_ac_qualified(void);
 bool psu_ctrl_pwr_ok(void);
 bool psu_ctrl_ps_int_low(void);
 
