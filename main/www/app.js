@@ -337,7 +337,7 @@ let d = {},
   trendLoaded = false,
   energyUnit = 'Wh';
 const sampleData = {
-  fw: '2.2.3',
+  fw: '2.2.4',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',

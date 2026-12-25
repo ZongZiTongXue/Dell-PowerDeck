@@ -356,6 +356,8 @@ static void run_controller(deck_settings_t cfg)
         }
         bool was_down = s_button.down;
         button_event_t ev = button_update(&s_button, pressed, now, cfg.hold_ms);
+        // Give the page a full rotation interval after a cancelled hold.
+        if (was_down && !s_button.down && !s_button.clicks && ev == BTN_NONE) since = now;
         if (!was_down && s_button.down) {
             press_state = s.state;
             press_ms = cfg.hold_ms;

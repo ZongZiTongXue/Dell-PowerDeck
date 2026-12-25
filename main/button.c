@@ -1,6 +1,6 @@
 #include "button.h"
 
-enum { DEBOUNCE_MS = 20, MULTI_MS = 320, REARM_MS = 200 };
+enum { DEBOUNCE_MS = 20, MULTI_MS = 320, HOLD_PREVIEW_MS = 350, REARM_MS = 200 };
 
 button_event_t button_update(button_t *b, bool pressed, uint32_t now, uint16_t hold_ms)
 {
@@ -25,6 +25,12 @@ button_event_t button_update(button_t *b, bool pressed, uint32_t now, uint16_t h
             b->pressed = b->changed;
         } else {
             b->released = b->changed;
+            // Use the release edge, excluding debounce time. A cancelled hold
+            // also consumes any earlier taps in this gesture.
+            if (b->released - b->pressed >= HOLD_PREVIEW_MS) {
+                b->clicks = 0;
+                return BTN_NONE;
+            }
             if (++b->clicks == 3) {
                 b->clicks = 0;
                 return BTN_TRIPLE;
@@ -42,6 +48,6 @@ button_event_t button_update(button_t *b, bool pressed, uint32_t now, uint16_t h
 uint8_t button_progress(const button_t *b, uint32_t now, uint16_t hold_ms)
 {
     uint32_t n = now - b->pressed;
-    if (!b->down || b->blocked || n < 350 || !hold_ms) return 0;
+    if (!b->raw || !b->down || b->blocked || n < HOLD_PREVIEW_MS || !hold_ms) return 0;
     return n >= hold_ms ? 100 : (uint8_t)(n * 100u / hold_ms);
 }

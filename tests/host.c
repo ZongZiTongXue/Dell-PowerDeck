@@ -89,6 +89,28 @@ static void tests(void)
     voltage_fallback(&v, PROFILE_AUTO, true);
     assert(v.vout_ratio && v.val[VOUT] == 12.2f && isnan(v.output_sense));
     assert(linear11(0xFFFE) == -1);
+    // Once hold feedback starts, releasing early cancels the entire gesture.
+    // Include a timer rollover and pending single/double taps before the hold.
+    const unsigned durations[] = {350, 1000, 1490, 1990, 4990};
+    for (unsigned j = 0; j < sizeof durations / sizeof durations[0]; ++j) {
+        unsigned limit = j == 2 ? 1500 : j == 4 ? 5000 : 2000;
+        for (unsigned taps = 0; taps <= 2; ++taps) {
+            button_t cancel = {0};
+            unsigned start = taps * 150, end = start + durations[j];
+            for (unsigned i = 0; i <= end + 1000; i += 10) {
+                bool raw = i < start ? i % 150 < 80 : i < end || (i >= end + 500 && i < end + 580);
+                uint32_t now = i - 310u;
+                button_event_t ev = button_update(&cancel, raw, now, limit);
+                assert(ev == (i == end + 900 ? BTN_CLICK : BTN_NONE));
+                if (i == end + 20) assert(!cancel.clicks && !cancel.down);
+                if (i >= end && i < end + 500) assert(!button_progress(&cancel, now, limit));
+            }
+        }
+    }
+    // A short press stays short even if release debounce ends after 350 ms.
+    button_t short_press = {0};
+    for (unsigned i = 0; i <= 800; i += 10)
+        assert(button_update(&short_press, i < 340, i, 2000) == (i == 660 ? BTN_CLICK : BTN_NONE));
     button_t hold = {0};
     for (int i = 0; i < 3000; i += 10) {
         assert(button_update(&hold, true, i, 2000) == (i == 2000 ? BTN_HOLD : BTN_NONE));
