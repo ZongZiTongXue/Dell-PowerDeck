@@ -56,10 +56,13 @@ static void number(char *out, float v, int dec, const char *unit)
         snprintf(out, 32, "%.*f%s", dec, (double)v, unit);
 }
 
+enum { ICON_UPLOAD = PAGE_COUNT + STYLE_COUNT, ICON_REBOOT };
 // Ten-bit rows, one pictogram per page. The same glyphs work in both polarities.
 static void icon(u8g2_t *g, uint8_t page, int x, int y)
 {
     static const uint16_t glyphs[][10] = {
+        [ICON_UPLOAD] = {0x030, 0x078, 0x0fc, 0x132, 0x030, 0x030, 0x030, 0x201, 0x201, 0x3ff},
+        [ICON_REBOOT] = {0x078, 0x085, 0x103, 0x20f, 0x200, 0x200, 0x201, 0x102, 0x084, 0x078},
         [PAGE_HOME] = {0x3cf, 0x249, 0x249, 0x3cf, 0, 0, 0x3cf, 0x249, 0x249, 0x3cf},
         [PAGE_INPUT] = {0x084, 0x084, 0x084, 0x1fe, 0x102, 0x102, 0x084, 0x078, 0x030, 0x030},
         [PAGE_OUTPUT] = {0x3c0, 0x210, 0x208, 0x204, 0x2fe, 0x204, 0x208, 0x210, 0x200, 0x3c0},
@@ -142,7 +145,7 @@ static void window_header(u8g2_t *g, const screen_t *s)
 static void header(u8g2_t *g, const screen_t *s, const char *title)
 {
     int style = s->cfg.style;
-    if (style == STYLE_WINDOW && !s->updating) {
+    if (style == STYLE_WINDOW) {
         window_header(g, s);
         return;
     }
@@ -243,41 +246,52 @@ static void window(u8g2_t *g, const screen_t *s)
     line(g, s, 65, 57, 54, a, 1);
 }
 
+// Five-by-seven digits doubled on the pixel grid. Each row occupies exactly one 16 px band.
+static void pixel_value(u8g2_t *g, const screen_t *s, int row, float value, const char *unit)
+{
+    static const uint8_t digits[][7] = {
+        {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31}, {30,1,1,14,1,1,30},
+        {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30}, {6,8,16,30,17,17,14}, {31,1,2,4,8,8,8},
+        {14,17,17,14,17,17,14}, {14,17,17,15,1,2,12}, {0,0,0,31,0,0,0},
+    };
+    char buf[32];
+    number(buf, value, 2, "");
+    int y = 1 + 16 * row, x = strlen(buf) == 7 ? 43 : 45;
+    u8g2_SetFont(g, TINY);
+    u8g2_DrawStr(g, 121, y + 13, unit);
+    if (strlen(buf) > 7) {
+        line_band(g, s, x, 74, y + 11, buf, 0, y, y + 14);
+        return;
+    }
+    for (const char *p = buf; *p; ++p) {
+        if (*p == '.') {
+            u8g2_DrawBox(g, x, y + 10, 4, 4);
+            x += 6;
+            continue;
+        }
+        const uint8_t *glyph = digits[*p == '-' ? 10 : *p - '0'];
+        for (int j = 0; j < 7; j++)
+            for (int i = 0; i < 5; i++)
+                if (glyph[j] & (16 >> i)) u8g2_DrawBox(g, x + 2*i, y + 2*j, 2, 2);
+        x += 12;
+    }
+}
+
 static void pixel(u8g2_t *g, const screen_t *s)
 {
-    header(g, s, "负载");
-    // Original 12x12 power cell, drawn on a 2-pixel grid.
-    static const uint16_t cell[] = {0x1F8, 0x108, 0x7FE, 0xC03, 0x843, 0x8C1,
-                                    0x9F9, 0x831, 0x861, 0xC03, 0x7FE, 0x000};
-    for (int y = 0; y < 12; ++y)
-        for (int x = 0; x < 12; ++x)
-            if (cell[y] & (1u << (11 - x))) u8g2_DrawBox(g, 2 + 2 * x, 19 + 2 * y, 2, 2);
-    char p[32], v[32];
-    number(p, s->pm.val[POUT], 0, "W");
-    float load = s->pm.load;
-    u8g2_SetFont(g, LARGE);
-    line(g, s, 29, 98, 39, p, 1);
+    char v[32];
+    u8g2_SetFont(g, TINY);
+    u8g2_DrawStr(g, 0, 12, "Output:");
     voltage(v, &s->pm, "V");
-    u8g2_SetFont(g, BODY);
-    line(g, s, 0, 59, 58, v, 1);
-    if (isfinite(load)) {
-        if (load > 0 && load < 1)
-            strcpy(p, "<1%");
-        else
-            number(p, load, 0, "%");
-        u8g2_SetFont(g, TINY);
-        line(g, s, 100, 28, 57, p, 2);
-        for (int i = 0; i < 8; ++i) {
-            int x = 60 + 5 * i;
-            if (i < (int)roundf(fminf(1, load / 100) * 8))
-                u8g2_DrawBox(g, x, 48, 4, 12);
-            else
-                u8g2_DrawFrame(g, x, 48, 4, 12);
-        }
-    } else {
-        number(p, s->pm.val[IOUT], 2, " A");
-        line(g, s, 65, 62, 58, p, 1);
-    }
+    line_band(g, s, 0, 42, 26, v, 1, 16, 30);
+    for (int x = 1; x < 41; x += 6) u8g2_DrawHLine(g, x, 31, 4);
+    u8g2_DrawStr(g, 0, 44, "Input:");
+    number(v, s->pm.val[VIN], 0, "V");
+    line_band(g, s, 0, 42, 60, v, 1, 48, 64);
+    pixel_value(g, s, 0, s->pm.val[POUT], "W");
+    pixel_value(g, s, 1, s->pm.val[IOUT], "A");
+    pixel_value(g, s, 2, s->pm.val[PIN_W], "W");
+    pixel_value(g, s, 3, s->pm.val[IIN], "A");
 }
 
 static void matrix(u8g2_t *g, const screen_t *s)
@@ -306,9 +320,8 @@ static void matrix(u8g2_t *g, const screen_t *s)
     line_band(g, s, 12, 47, 62, b, 2, 53, 64);
     float rpm = s->pm.val[FAN1];
     number(b, rpm >= 0 ? rpm : NAN, 0, "");
-    char fan[16];
-    snprintf(fan, sizeof fan, "F %.12s", b);
-    line_band(g, s, 66, 61, 62, fan, 1, 53, 64);
+    u8g2_DrawStr(g, 67, 62, "F");
+    line_band(g, s, 76, 47, 62, b, 2, 53, 64);
 }
 
 static void flow(u8g2_t *g, const screen_t *s)
@@ -488,9 +501,19 @@ static void details(u8g2_t *g, const screen_t *s)
         pair(g, s, 2, "序列号", d->mfr_serial);
         break;
     case PAGE_NET:
-        pair(g, s, 0, "热点", *s->ssid ? s->ssid : "关闭");
-        pair(g, s, 1, "AP", s->ap_ip);
-        pair(g, s, 2, "STA", s->sta_ip);
+        if (*s->sta_ip) {
+            pair(g, s, 0, "模式", "STA 已连接");
+            pair(g, s, 1, "Wi-Fi", s->ssid);
+            pair(g, s, 2, "IP", s->sta_ip);
+        } else if (*s->ap_ip) {
+            pair(g, s, 0, "模式", "AP 热点");
+            pair(g, s, 1, "名称", s->ssid);
+            pair(g, s, 2, "IP", s->ap_ip);
+        } else {
+            pair(g, s, 0, "状态", !s->network_started ? "网络关闭" : s->sta_enabled ? "STA 未连接" : "未连接");
+            pair(g, s, 1, "Wi-Fi", s->sta_enabled ? s->ssid : "--");
+            pair(g, s, 2, "IP", "--");
+        }
         break;
     }
 }
@@ -512,12 +535,13 @@ static void dialog(u8g2_t *g, const screen_t *s)
     }
     u8g2_SetFont(g, BODY);
     u8g2_DrawRFrame(g, 1, 17, 126, 47, 3);
-    line(g, s, 5, 118, 30, info.hint, 1);
+    bool restored = s->recovery && s->ac_ok;
+    line(g, s, 5, 118, 30, restored ? "交流已恢复" : info.hint, 1);
     char state[32];
     if (s->recovery == 255)
-        strcpy(state, "等待交流恢复");
+        snprintf(state, sizeof state, "%s", s->recovery_wait && *s->recovery_wait ? s->recovery_wait : "等待交流恢复");
     else if (s->recovery)
-        snprintf(state, sizeof state, "%us 后恢复输出", s->recovery);
+        snprintf(state, sizeof state, "%u秒后尝试恢复", s->recovery);
     else if (!strcmp(info.id, "E999") && s->pm.status_valid)
         snprintf(state, sizeof state, "状态字 0x%04X", s->pm.status_word);
     else if (fault)
@@ -643,12 +667,15 @@ void screen_draw(u8g2_t *g, const screen_t *s)
         dialog(g, s);
     else if (s->boot)
         loading(g, s);
-    else if (s->updating) {
-        header(g, s, "升级");
-        u8g2_SetFont(g, LABEL);
-        line(g, s, 0, 128, 36, "正在更新固件", 1);
+    else if (s->maintenance) {
+        bool ota = s->maintenance == MAINT_OTA;
+        icon(g, ota ? ICON_UPLOAD : ICON_REBOOT, 2, 3);
         u8g2_SetFont(g, BODY);
-        line(g, s, 0, 128, 55, "请保持供电", 1);
+        line(g, s, 17, 110, 12, ota ? "固件升级" : "面板重启", 0);
+        u8g2_SetFont(g, LABEL);
+        line(g, s, 0, 128, 36, ota ? "正在更新固件" : "正在重启", 1);
+        u8g2_SetFont(g, BODY);
+        line(g, s, 0, 128, 55, ota ? "请保持供电" : "请稍候", 1);
     } else if (s->saver) {
         if (s->saver == 1) screensaver(g, s->idle_ms);
         return;
@@ -675,8 +702,8 @@ void screen_draw(u8g2_t *g, const screen_t *s)
             split(g, s);
             break;
         }
-    if (s->alarm && !s->popup && !s->updating) u8g2_DrawHLine(g, 0, 15, 128);
-    if (s->hold && !s->updating) {
+    if (s->alarm && !s->popup && !s->maintenance) u8g2_DrawHLine(g, 0, 15, 128);
+    if (s->hold && !s->maintenance) {
         u8g2_SetDrawColor(g, 0);
         u8g2_DrawBox(g, 0, 0, 128, 16);
         u8g2_SetDrawColor(g, 1);

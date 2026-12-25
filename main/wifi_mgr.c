@@ -21,7 +21,7 @@ static const char *TAG = "wifi";
 
 static bool s_started, s_temporary_ap;
 static atomic_bool s_sta_connected, s_synced;
-static char s_name[33], s_device_id[13];
+static char s_name[33], s_sta_name[33], s_device_id[13];
 static esp_timer_handle_t retry_timer;
 static atomic_int scan_state;
 static int64_t scan_start;
@@ -31,7 +31,18 @@ static char s_sta_ip[16];
 static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;
 static bool s_have_sta;
-static bool s_have_ap;
+static bool s_have_ap, s_auto_ap;
+static atomic_bool s_ap_active;
+
+static void select_fallback_ap(bool enable)
+{
+    if (!s_auto_ap) return;
+    wifi_mode_t current, desired = enable ? WIFI_MODE_APSTA : WIFI_MODE_STA;
+    if (esp_wifi_get_mode(&current) == ESP_OK && current != desired) {
+        esp_err_t err = esp_wifi_set_mode(desired);
+        if (err != ESP_OK) ESP_LOGW(TAG, "fallback AP mode: %s", esp_err_to_name(err));
+    }
+}
 static bool s_sntp_started;
 static int s_retry;
 
@@ -93,6 +104,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             s_synced = false;
             if (!s_have_sta) break;
             s_sta_ip[0] = '\0';
+            select_fallback_ap(true);
             s_retry++;
             if (s_retry <= 3 || (s_retry % 20) == 0) {
                 ESP_LOGW(TAG, "STA disconnected (reason %d, retry %d)", (int)ev->reason, s_retry);
@@ -103,7 +115,11 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
                 esp_wifi_connect();
             break;
         }
+        case WIFI_EVENT_AP_STOP:
+            s_ap_active = false;
+            break;
         case WIFI_EVENT_AP_START:
+            s_ap_active = true;
             ESP_LOGI(TAG, "AP started");
             break;
         case WIFI_EVENT_AP_STACONNECTED: {
@@ -119,10 +135,15 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         default:
             break;
         }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        s_sta_connected = s_synced = false;
+        s_sta_ip[0] = '\0';
+        select_fallback_ap(true);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         esp_ip4addr_ntoa(&ev->ip_info.ip, s_sta_ip, sizeof(s_sta_ip));
         s_sta_connected = true;
+        select_fallback_ap(false);
         s_retry = 0;
         ESP_LOGI(TAG, "STA got IP " IPSTR "  open http://%s/", IP2STR(&ev->ip_info.ip), s_sta_ip);
         start_sntp();
@@ -162,6 +183,7 @@ void wifi_mgr_start(bool temporary_ap)
     }
     s_have_sta = !temporary_ap && cfg->wifi_enabled && cfg->sta_ssid[0] != '\0';
 
+    s_auto_ap = s_have_sta && s_have_ap && !cfg->keep_ap;
     if (!s_have_ap && !s_have_sta) {
         ESP_LOGW(TAG, "WiFi disabled in settings (AP and STA both off)");
         return;
@@ -189,6 +211,9 @@ void wifi_mgr_start(bool temporary_ap)
     ESP_ERROR_CHECK(
         esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL));
 
+    ESP_ERROR_CHECK(
+        esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_LOST_IP, wifi_event_handler, NULL, NULL));
+
     wifi_mode_t mode = WIFI_MODE_NULL;
     if (s_have_ap && s_have_sta) {
         mode = WIFI_MODE_APSTA;
@@ -203,7 +228,9 @@ void wifi_mgr_start(bool temporary_ap)
         s_sta_netif = esp_netif_create_default_wifi_sta();
         wifi_config_t sc;
         memset(&sc, 0, sizeof(sc));
-        memcpy(sc.sta.ssid, cfg->sta_ssid, strnlen(cfg->sta_ssid, sizeof(sc.sta.ssid)));
+        // Keep the active name even if a different network is saved for the next boot.
+        strlcpy(s_sta_name, cfg->sta_ssid, sizeof s_sta_name);
+        memcpy(sc.sta.ssid, s_sta_name, strnlen(s_sta_name, sizeof(sc.sta.ssid)));
         strlcpy((char *)sc.sta.password, cfg->sta_pass, sizeof(sc.sta.password));
         sc.sta.threshold.authmode = cfg->sta_pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
         sc.sta.pmf_cfg.required = false;
@@ -254,8 +281,9 @@ void wifi_mgr_get_status(wifi_status_t *out)
     out->started = s_started;
     out->temporary_ap = s_temporary_ap;
     out->sta_connected = s_sta_connected;
-    strlcpy(out->sta_ip, s_sta_ip, sizeof(out->sta_ip));
-    if (s_ap_netif) {
+    strlcpy(out->sta_ssid, s_sta_name, sizeof out->sta_ssid);
+    if (out->sta_connected) strlcpy(out->sta_ip, s_sta_ip, sizeof out->sta_ip);
+    if (s_ap_netif && s_ap_active) {
         esp_netif_ip_info_t info;
         if (esp_netif_get_ip_info(s_ap_netif, &info) == ESP_OK) {
             esp_ip4addr_ntoa(&info.ip, out->ap_ip, sizeof(out->ap_ip));

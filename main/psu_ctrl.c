@@ -5,6 +5,7 @@
 
 #include "board.h"
 #include "telemetry.h"
+#include "pmbus.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -23,8 +24,12 @@ static int64_t on_since;
 static atomic_uint session_seconds = UINT32_MAX;
 
 static atomic_int recovery = -1;
-static uint32_t clean_since, clear_at;
-static bool clearing_trip;
+static uint32_t clear_at;
+static _Atomic(const char *) recovery_wait = "";
+static bool clearing_trip, input_ack_sent;
+static unsigned input_checks;
+static uint32_t input_checked_ms;
+static uint32_t input_ack_at;
 static bool booting, retry_used;
 static uint8_t memory;
 
@@ -64,27 +69,45 @@ static bool s_int_prev_low;
 enum { REQ_ON = 1, REQ_OFF = 2, REQ_CLEAR = 4 };
 static atomic_uint s_requests;
 static portMUX_TYPE s_gate = portMUX_INITIALIZER_UNLOCKED;
-static bool s_starting, s_maintenance;
+static bool s_starting, s_standby_io;
+static maintenance_t s_maintenance;
 
-// Claim an idle board before an update, excluding a concurrent GPIO start sequence.
-bool psu_maintenance_begin(void)
+// Reserve only the duration of one PMBus transaction. Never hold a critical section across I2C.
+bool psu_standby_io_begin(void)
 {
     taskENTER_CRITICAL(&s_gate);
-    bool idle = s_state == PSU_STATE_OFF && !s_starting && !s_maintenance;
-    if (idle) s_maintenance = true;
+    bool ok = s_state == PSU_STATE_OFF && !s_starting && !s_maintenance && !s_standby_io;
+    if (ok) s_standby_io = true;
+    taskEXIT_CRITICAL(&s_gate);
+    return ok;
+}
+void psu_standby_io_end(void)
+{
+    taskENTER_CRITICAL(&s_gate);
+    s_standby_io = false;
+    taskEXIT_CRITICAL(&s_gate);
+}
+
+// Claim an idle board before an update, excluding a concurrent GPIO start sequence.
+bool psu_maintenance_begin(maintenance_t action)
+{
+    if (action != MAINT_REBOOT && action != MAINT_OTA) return false;
+    taskENTER_CRITICAL(&s_gate);
+    bool idle = s_state == PSU_STATE_OFF && !s_starting && !s_maintenance && !s_standby_io;
+    if (idle) s_maintenance = action;
     taskEXIT_CRITICAL(&s_gate);
     return idle;
 }
 void psu_maintenance_end(void)
 {
     taskENTER_CRITICAL(&s_gate);
-    s_maintenance = false;
+    s_maintenance = MAINT_NONE;
     taskEXIT_CRITICAL(&s_gate);
 }
-bool psu_maintenance(void)
+maintenance_t psu_maintenance(void)
 {
     taskENTER_CRITICAL(&s_gate);
-    bool active = s_maintenance;
+    maintenance_t active = s_maintenance;
     taskEXIT_CRITICAL(&s_gate);
     return active;
 }
@@ -207,6 +230,9 @@ static void fault_enter(psu_fault_t f)
     bool interrupted = f == PSU_FAULT_AC_LOST && !booting && s_state == PSU_STATE_ON && !retry_used;
     bool idle_loss = f == PSU_FAULT_AC_LOST && s_state == PSU_STATE_OFF;
     outputs_stop();
+    recovery_wait = "等待交流恢复";
+    input_checks = input_checked_ms = 0;
+    input_ack_sent = false;
     recovery = interrupted && deck_get().ac_recover ? 0 : -1;
     s_state = PSU_STATE_FAULT;
     s_fault = f;
@@ -295,7 +321,7 @@ bool psu_ctrl_request_on(void)
     }
 
     taskENTER_CRITICAL(&s_gate);
-    bool allowed = !s_maintenance;
+    bool allowed = !s_maintenance && !s_standby_io;
     if (allowed) s_starting = true;
     taskEXIT_CRITICAL(&s_gate);
     if (!allowed) return false;
@@ -475,17 +501,27 @@ void psu_inhibit_start(void)
     if (s_state == PSU_STATE_OFF) fault_enter(PSU_FAULT_INTERLOCK);
 }
 
-bool psu_auto_ready(const pmbus_data_t *d)
+// Return a displayable reason for every interlock. The final start check is never bypassed.
+static const char *start_blocker(const pmbus_data_t *d)
 {
-    // Require current, valid status. Standby OFF, PG# and unsupported-command CML are common on D495.
-    if (!s_ac_stable || !psu_ctrl_ac_ok() || s_pg_stable || psu_ctrl_pwr_ok() || psu_ctrl_ps_int_low() ||
-        psu_maintenance() || !d->online || !d->status_valid || now_ms() - d->sampled_ms > 1500 ||
-        (d->status_word & ~0x0842u) || (atomic_load(&s_requests) & (REQ_CLEAR | REQ_OFF))) return false;
+    if (!psu_ctrl_ac_ok() || !s_ac_stable) return "等待交流恢复";
+    if (s_pg_stable || psu_ctrl_pwr_ok()) return "等待PWR_OK释放";
+    if (psu_maintenance() || (atomic_load(&s_requests) & (REQ_CLEAR | REQ_OFF))) return "操作中";
+    if (!d->online || !d->status_valid || now_ms() - d->sampled_ms > 1500 || d->status_word == 0xffff)
+        return "等待PMBus数据";
+    if (d->status_word & 0x2008) return "输入告警未消除";
+    // Standby OFF, PG# and unsupported-command CML are common on D495.
+    if (d->status_word & ~0x0842u) return "电源状态异常";
     int cml = d->status[ST_CML];
-    if ((d->status_word & 2) && cml > 0 && cml < 255 && (cml & 0x39)) return false;
+    if ((d->status_word & 2) && cml > 0 && cml < 255 && (cml & 0x39)) return "总线通信告警";
     int iout = d->status[ST_IOUT];
-    return !(iout > 0 && iout < 255 && (iout & 0xc2));
+    if (iout > 0 && iout < 255 && (iout & 0xc2)) return "输出电流告警";
+    if (psu_ctrl_ps_int_low()) return "PS_INT告警";
+    return NULL;
 }
+
+bool psu_auto_ready(const pmbus_data_t *d) { return !start_blocker(d); }
+const char *psu_recovery_wait(void) { return recovery >= 0 ? recovery_wait : ""; }
 
 static void cancel_recovery(void)
 {
@@ -532,23 +568,42 @@ void psu_supervise(const pmbus_data_t *d, bool cancel)
         cancel_recovery();
         return;
     }
-    if (!psu_ctrl_ac_ok() || !s_ac_stable) {
+    if (!psu_ctrl_ac_ok() || !s_ac_stable || now - s_ac_changed_ms < SENSE_FILTER_MS) {
+        recovery_wait = psu_ctrl_ac_ok() ? "确认交流稳定" : "等待交流恢复";
         recovery = 0;
         return;
     }
-    // Require a new sample after AC returned. Never queue a restart indefinitely on a stalled bus.
-    if (now - s_ac_changed_ms > 90000) {
+    // Time the qualified AC edge, not the web refresh or PMBus cadence. Require a fresh
+    // post-return status before energizing, including when no extra delay is configured.
+    uint32_t elapsed = now - s_ac_changed_ms - SENSE_FILTER_MS;
+    if (elapsed >= 90000) {
         cancel_recovery();
         return;
     }
-    if (!psu_auto_ready(d) || (int32_t)(d->sampled_ms - s_ac_changed_ms) < 0) {
-        recovery = 0;
-        return;
+    const char *block = (int32_t)(d->started_ms - s_ac_changed_ms) <= 0
+                            ? "等待PMBus数据" : start_blocker(d);
+    // Give the PSU time to release transient input flags on its own. Re-read under
+    // the bus lock and allow at most one acknowledgement per interrupted session.
+    if (!input_ack_sent && input_checks < 3 && elapsed >= 1000 && !s_pg_stable && !psu_ctrl_pwr_ok() &&
+        (!input_checks || (int32_t)(d->started_ms - input_checked_ms) >= 1000) &&
+        (int32_t)(d->started_ms - s_ac_changed_ms) > 0 && now - d->sampled_ms <= 1500 &&
+        d->online && d->status_valid && d->status_word != 0xffff && (d->status_word & 0x2008)) {
+        input_checks++;
+        input_checked_ms = d->started_ms;
+        input_ack_sent = pmbus_ack_input_loss(d);
+        input_ack_at = now_ms();
     }
-    if (!recovery) clean_since = now;
-    uint32_t delay = (uint32_t)cfg.ac_delay * 1000, elapsed = now - clean_since;
-    if (elapsed < delay) {
-        recovery = (int)((delay - elapsed + 999) / 1000);
+    if (input_ack_sent) {
+        if ((int32_t)(d->started_ms - input_ack_at) <= 0) block = "复核输入状态";
+        else if (!block && (d->status[ST_INPUT] != 0 || d->status[ST_IOUT] != 0 ||
+                            d->status[ST_VOUT] != 0 || d->status[ST_TEMP] != 0 ||
+                            !(d->raw_mask & (1U << VIN)) || linear11(d->raw[VIN]) < 100 ||
+                            linear11(d->raw[VIN]) > 240)) block = "输入状态未确认";
+    }
+    recovery_wait = block ? block : "";
+    uint32_t delay = (uint32_t)cfg.ac_delay * 1000;
+    if (elapsed < delay || block) {
+        recovery = elapsed < delay ? (int)((delay - elapsed + 999) / 1000) : 0;
         return;
     }
     recovery = -1;

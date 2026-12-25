@@ -40,10 +40,12 @@ typedef int SemaphoreHandle_t;
 #define ESP_LOGW(...)
 #define xTaskNotifyGive(x) ((void)(x))
 #define i2c_master_bus_add_device(...) ESP_OK
-static int mode_byte, tx_result, tx_count;
+static int mode_byte, tx_result, tx_count, ack_count;
+static bool residual;
 static uint8_t sent[3];
 static int i2c_master_transmit(void *dev, const uint8_t *data, size_t size, int timeout)
 {
+    if (size == 1 && *data == 0x03) { ++ack_count; return ESP_OK; }
     ++tx_count;
     assert(size == 3);
     memcpy(sent, data, 3);
@@ -85,7 +87,16 @@ void settings_unlock(void)
 {
 }
 static psu_state_t supply = PSU_STATE_ON;
-static bool ready = true;
+static bool ready = true, ac = true;
+static int resets;
+static int i2c_master_bus_reset(void *bus) { assert(bus); ++resets; return ESP_OK; }
+bool psu_ctrl_ac_ok(void) { return ac; }
+bool psu_ctrl_ps_int_low(void) { return false; }
+int psu_recovery_seconds(void) { return residual ? 0 : -1; }
+psu_fault_t psu_ctrl_fault(void) { return residual ? PSU_FAULT_AC_LOST : PSU_FAULT_NONE; }
+maintenance_t psu_maintenance(void) { return MAINT_NONE; }
+bool psu_standby_io_begin(void) { return supply == PSU_STATE_OFF; }
+void psu_standby_io_end(void) {}
 psu_state_t psu_ctrl_state(void)
 {
     return supply;
@@ -109,6 +120,12 @@ static int i2c_master_transmit_receive(void *dev, const uint8_t *cmd, int cmdlen
     if (cycle == 3) return 1;
     memset(data, 0, n);
     switch (reg) {
+    case 0x79:
+        if (residual) { data[0] = 0x4a; data[1] = 0x28; }
+        break;
+    case 0x7c:
+        if (residual) data[0] = 0x10;
+        break;
     case 0x3a:
         if (mode_byte < 0) return 1;
         data[0] = mode_byte;
@@ -245,6 +262,38 @@ int main(void)
     s_last.online = true;
     tx_result = 99;
     assert(pmbus_write_fan_percent(75) == 99 && tx_count == 6);
+    tx_result = 0; supply = PSU_STATE_OFF; ready = false; mode_byte = 255;
+    strcpy(s_last.mfr_model, "D495E-S1");
+    s_last.status_valid = true; s_last.status_word = 0x0842;
+    s_last.sampled_ms = s_last.last_update_ms = now;
+    assert(pmbus_write_standby_fan(30) == ESP_OK && sent[1] == 30);
+    assert(pmbus_write_standby_fan(0) == ESP_OK && !sent[1]);
+    ready = true;
+    assert(pmbus_write_standby_fan(30) != ESP_OK);
+    s_bus = (void*)1;
+    s_last.status_valid = false;
+    for (int i = 0; i < 3; ++i) assert(!repair_bus(&s_last, now));
+    ready = false; ac = false;
+    for (int i = 0; i < 3; ++i) assert(!repair_bus(&s_last, now));
+    ac = true;
+    assert(!repair_bus(&s_last, now) && repair_bus(&s_last, now));
+    assert(!repair_bus(&s_last, now+1000));
+    for (int i = 1; i <= 5; ++i) repair_bus(&s_last, now + i*2500);
+    assert(resets == 3);
+    s_last.status_valid = true; s_last.status_word = 0x284a;
+    assert(!repair_bus(&s_last, now+16000));
+    residual = true;
+    s_last.status[ST_INPUT] = 0x10;
+    s_last.status[ST_IOUT] = s_last.status[ST_VOUT] = s_last.status[ST_TEMP] = s_last.status[ST_CML] = 0;
+    s_last.raw_mask = 1u << VIN; s_last.raw[VIN] = 30;
+    assert(!pmbus_ack_input_loss(&s_last));
+    s_last.raw[VIN] = 230; s_last.status[ST_TEMP] = 0x80;
+    assert(!pmbus_ack_input_loss(&s_last));
+    s_last.status[ST_TEMP] = 0; s_last.status_word |= 0x10;
+    assert(!pmbus_ack_input_loss(&s_last));
+    s_last.status_word = 0x284a;
+    assert(pmbus_ack_input_loss(&s_last) && ack_count == 1);
+    residual = false;
     puts(
         "PASS 0x3B D495 legacy command, optional config, RPM rejection, OFF, PG, offline and write failures");
     system_info_init();

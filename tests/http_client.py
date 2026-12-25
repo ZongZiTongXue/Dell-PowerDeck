@@ -14,7 +14,7 @@ state={'slot':'ota_0','state':'OFF','fw':'1.9.9','slot_size':0x1e0000,'style':0,
 config={'style':0,'start_page':0,'cycle_s':0,'dim_s':120,'saver_mode':1,'saver_s':300,'max_minutes':0,'hold_ms':2000,'click':0,'double_click':2,'triple_click':1,'suffix_len':4,'pages':[0,7,6,11,10,2,1,3,5,4,8,9],'scroll_speed':24,'address':88,'profile':1,'rated_w':0,'extended':0,'self_test':0,'linear_offset':0,'temp3_offset':0}
 settings={'ap_enabled':True,'ap_ssid':'Deck','brightness':75,'auto_power_on':False,'sta_pass_set':'yes'}
 cal={k:0 for k in ['vout','iout','vin','iin','pout','pin','temp1','temp2']}
-responses={'power':{},'cooling':{},'fan':{},'status':state,'deck':config,'settings':settings,'cal':cal,'tasks':{'period':[],'condition':[]}}
+responses={'trend':{'points':[{'age_ms':a,'pin':9,'pout':1} for a in (16000,11900,1200)]},'power':{},'cooling':{},'fan':{},'status':state,'deck':config,'settings':settings,'cal':cal,'tasks':{'period':[],'condition':[]}}
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
 import mimetypes,json
@@ -48,6 +48,7 @@ class Mock(BaseHTTPRequestHandler):
             state.update(fw=version,uptime=1,slot='ota_1');calls.append(('ota',len(image)))
         else:
             data=json.loads(raw);calls.append((key,data));responses[key].update(data)
+            if key=='fan':state.update(fan_standby=data.get('standby',False),fan_sent=data['percent'])
             state['style']=config['style']
         self.reply(b'{"ok":true}')
 server=ThreadingHTTPServer(('127.0.0.1',0),Mock)
@@ -59,6 +60,10 @@ with sync_playwright() as pw:
     page.goto(f'http://127.0.0.1:{server.server_port}/')
     page.locator('input[autocomplete=current-password]').fill('demo-login');page.locator('button').click()
     page.wait_for_function('typeof online!=="undefined" && online');assert signed_in and not errors
+    page.wait_for_function('trendLoaded')
+    assert page.evaluate('''() => {const c=$('trend').getContext('2d'), prev=c.createLinearGradient;
+        let count=0;c.createLinearGradient=function(...args){count++;return prev.apply(c,args)};
+        chart();c.createLinearGradient=prev;return count}''')==2
     assert page.locator('.watts b').text_content()=='—'
     assert page.locator('[data-value=vout]').first.text_content()=='—'
     page.locator('label.inlineUnit .choice').click();page.get_by_role('option',name='Ah').click();page.wait_for_function("document.querySelector('#energyUnit').textContent==='Ah'")
@@ -95,9 +100,11 @@ with sync_playwright() as pw:
     state.update(state='OFF')
     state.update(state='OFF',pwr_ok=False,fan_mode='d495',fan_config=None,fan=3500)
     page.wait_for_function("d.fan_mode==='d495'")
-    page.locator('#fanWrite').click();page.wait_for_selector('#modal[open]');assert '待机' in page.locator('#message').text_content()
-    page.locator('#confirm').click();page.wait_for_selector('#modal',state='hidden');assert not any(key=='fan' for key,data in calls)
-    state.update(state='ON',pwr_ok=True);page.wait_for_function("d.state==='ON'")
+    page.locator('#fanForm input[type=number]').fill('30')
+    page.locator('#fanWrite').click();page.wait_for_selector('#modal[open]');assert '温控' in page.locator('#message').text_content()
+    page.locator('#confirm').click();page.wait_for_function('d.fan_standby===true')
+    assert calls[-1]==('fan',{'percent':30,'standby':True})
+    state.update(state='ON',pwr_ok=True,fan_standby=False,fan_sent=None);page.wait_for_function("d.state==='ON'")
     assert not config['extended'] and 'D495E-S1' in page.locator('#fanNote').text_content()
     page.locator('#fanForm input[type=number]').fill('72');page.wait_for_function("document.querySelector('#fanSlider').value==='72'");assert page.locator('#fanSlider').input_value()=='72'
     page.locator('#fanWrite').click();page.wait_for_selector('#modal[open]');assert '72%' in page.locator('#modalTitle').text_content()
@@ -112,10 +119,10 @@ with sync_playwright() as pw:
     page.locator('nav [data-go=cooling]').click();page.locator('#coolForm [name=mode][value="2"]').check()
     page.locator('#coolForm button.primary').click();page.locator('#confirm').click()
     page.wait_for_function('net.cooling?.mode===2')
-    assert calls[-1]==('cooling',{'mode':2,'source':0,'fixed':60,'temp':[30,40,50,60,70],'speed':[35,45,60,80,100]})
+    assert calls[-1]==('cooling',{'mode':2,'source':0,'fixed':60,'temp':[20,30,35,40,50,55,60,70,85],'speed':[35,35,40,45,60,70,80,100,100]})
     page.locator('nav [data-go=overview]').click()
     state.update(fan_mode='rpm');page.wait_for_function("d.fan_mode==='rpm'");page.locator('#fanWrite').click()
-    assert 'RPM' in page.locator('#message').text_content();page.locator('#confirm').click();assert len([k for k,_ in calls if k=='fan'])==1
+    assert 'RPM' in page.locator('#message').text_content();page.locator('#confirm').click();assert len([k for k,_ in calls if k=='fan'])==2
     state.update(state='OFF',pwr_ok=False)
     state.update(vout=12.22,raw_vout=6276,vout_estimated=True,vout_note='推测 D495',chip_temp_seq=1,chip_temp=44.6)
     page.evaluate('refresh()');page.wait_for_function('d.vout===12.22')
@@ -124,7 +131,8 @@ with sync_playwright() as pw:
     assert page.locator('[data-value=vout]').first.text_content()=='12.22'
     page.locator('nav [data-go=about]').click();assert page.locator('#testChip').count()==0
     page.locator('nav [data-go=display]').click();page.wait_for_function('document.querySelector("#mirrorNote").innerText.includes("实时")')
-    page.locator('#styles label').nth(2).click();page.wait_for_function('cfg.style===2');assert config['style']==2
+    page.locator('#nextPreview').click();page.locator('#styles label').nth(2).click()
+    page.wait_for_function('cfg.style===2');assert config['style']==2 and config['page']==7 and config['start_page']==0
     page.locator('nav [data-go=settings]').click();page.locator('#network button:not([type=button])').click();page.wait_for_function('!document.querySelector("#network button").disabled');assert not any('sta_pass' in data or 'ap_pass' in data for name,data in calls if name=='settings')
     page.locator('[name=extended]').check();page.locator('#advanced button').click();page.wait_for_function('cfg.extended===1');assert config['extended']==1
     state.update(state='FAULT',ac_ok=False,alarm_code=65539,alarm='AC 输入异常',alarm_id='E003',alarm_hint='请检查交流供电')
@@ -135,14 +143,19 @@ with sync_playwright() as pw:
     state.update(state='OFF',ac_ok=True,alarm_code=0,alarm='',alarm_id='',alarm_hint='')
     page.wait_for_function('!d.alarm_code')
     state.update(state='FAULT',ac_ok=True,alarm_code=65539,alarm_id='E003',alarm='AC 输入异常',recovery_seconds=5)
-    page.wait_for_selector('#modal[open]');assert '5 秒' in page.locator('#message').text_content()
+    page.wait_for_selector('#modal[open]');assert '5秒后尝试恢复' in page.locator('#message').text_content()
     state.update(recovery_seconds=3);page.wait_for_function('d.recovery_seconds===3')
-    assert '3 秒' in page.locator('#message').text_content() and '取消恢复' in page.locator('#power').text_content()
+    assert '3秒后尝试恢复' in page.locator('#message').text_content() and '取消恢复' in page.locator('#power').text_content()
     page.locator('#confirm').click();page.wait_for_selector('#modal',state='hidden');page.wait_for_timeout(250)
     assert calls[-1]==('power',{'on':False})
     state.update(state='OFF',ac_ok=True,alarm_code=0,alarm='',alarm_id='',alarm_hint='',recovery_seconds=-1)
     page.wait_for_function('!d.alarm_code')
-    broken=True;page.evaluate('refresh()');page.wait_for_selector('#modal[open]');assert page.locator('#power').is_disabled();page.locator('#confirm').click();broken=False;page.wait_for_function('online'); assert '自动采样' in page.locator('#chipResult').text_content()
+    broken=True;page.evaluate('refresh()');page.wait_for_selector('#modal[open]')
+    assert page.locator('#power').is_disabled() and page.locator('#modal').get_attribute('data-reason')=='disconnect'
+    responses['trend']={'points':[{'age_ms':4200,'pin':31,'pout':13}]}
+    broken=False;page.wait_for_function('online');page.wait_for_selector('#modal',state='hidden')
+    page.wait_for_function('historyData.some(p=>p[1]===31 && p[2]===13)')
+    assert '自动采样' in page.locator('#chipResult').text_content()
     page.locator('nav [data-go=firmware]').click()
     wrong=bytearray(image[:70000]);wrong[80]=0
     page.set_input_files('#file',{'name':'wrong.bin','mimeType':'application/octet-stream','buffer':bytes(wrong)})

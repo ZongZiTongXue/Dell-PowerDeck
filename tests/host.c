@@ -242,7 +242,9 @@ int main(void)
                   .cfg.scroll_speed = 24,
                   .sta_ip = "192.168.31.158",
                   .ap_ip = "192.168.4.1",
-                  .ssid = "Dell-PowerDeck_A120EA"};
+                  .network_started = true,
+                  .sta_enabled = true,
+                  .ssid = "Studio_2.4G"};
     telemetry_reset(&s.pm);
     s.pm.online = s.pm.status_valid = true;
     s.pm.address = 0x58;
@@ -259,7 +261,7 @@ int main(void)
     s.cfg.hold_ms = 2000;
     s.sys = (system_info_t){.chip = "ESP32-C3 r0.4",
                             .chip_temp = 47.5f,
-                            .version = "2.5.0",
+                            .version = "2.5.1",
                             .date = "Dec 23 2026",
                             .uptime = 112932,
                             .free_heap = 141024};
@@ -308,6 +310,32 @@ int main(void)
         }
         assert(visited == (1u << PAGE_COUNT) - 1 && s.page == PAGE_HOME);
     }
+    s.cfg.style = STYLE_PIXEL;
+    s.pm.val[POUT] = 93; s.pm.val[VOUT] = 12.21f; s.pm.val[IOUT] = 7.62f;
+    s.pm.val[PIN_W] = 100.13f; s.pm.val[VIN] = 222; s.pm.val[IIN] = 0.47f;
+    screen_draw(&g, &s);
+    frame(&g, "pixel-example");
+    s.pm.val[POUT] = 1499.99f; s.pm.val[IOUT] = 0;
+    s.pm.val[PIN_W] = NAN; s.pm.val[IIN] = -1.23f;
+    screen_draw(&g, &s);
+    frame(&g, "pixel-wide");
+    memcpy(s.pm.val, val, sizeof val);
+    s.cfg.style = STYLE_SPLIT;
+    s.page = PAGE_NET;
+    screen_draw(&g, &s);
+    memcpy(previous, buf, 1024);
+    s.ap_ip[0] = 0;
+    screen_draw(&g, &s);
+    assert(!memcmp(buf, previous, 1024)); // A simultaneous AP must never displace the STA address.
+    s.sta_ip[0] = 0;
+    screen_draw(&g, &s);
+    frame(&g, "sta-down");
+    assert(memcmp(buf, previous, 1024));
+    strcpy(s.ap_ip, "192.168.4.1");
+    strcpy(s.ssid, "Deck_ABCD");
+    screen_draw(&g, &s);
+    frame(&g, "ap-only");
+    s.page = PAGE_HOME;
     s.cfg.style = STYLE_MATRIX;
     s.pm.val[FAN1] = 10253;
     screen_draw(&g, &s);
@@ -342,11 +370,11 @@ int main(void)
     for (int i = 0; i < STYLE_COUNT; i++) {
         s.cfg.style = i;
         s.page = PAGE_VOLTAGE;
-        s.updating = true;
+        s.maintenance = MAINT_OTA;
         screen_draw(&g, &s);
         assert(!memcmp(buf, previous, 1024));
     }
-    s.updating = false;
+    s.maintenance = MAINT_NONE;
     s.cfg.style = STYLE_SPLIT;
     const uint32_t codes[] = {0x10001, 0x10002, 0x10004, 0x40000, 0x30000, 0x20000,
                               0x2000,  0x10,    0x20,    0x400,   0x1000,  0x100};
@@ -413,6 +441,24 @@ int main(void)
         frame(&g, names[i]);
     }
     s.boot = BOOT_DONE;
+    s.page = PAGE_STATUS;
+    s.maintenance = MAINT_OTA;
+    screen_draw(&g, &s);
+    frame(&g, "ota");
+    memcpy(previous, buf, 1024);
+    for (int style = 0; style < STYLE_COUNT; ++style) {
+        s.cfg.style = style;
+        s.page = PAGE_NET;
+        screen_draw(&g, &s);
+        assert(!memcmp(previous, buf, 1024));
+    }
+    s.maintenance = MAINT_REBOOT;
+    screen_draw(&g, &s);
+    frame(&g, "reboot");
+    assert(memcmp(previous, buf, 256) && memcmp(previous + 256, buf + 256, 768));
+    s.page = PAGE_HOME;
+    s.cfg.style = STYLE_SPLIT;
+    s.maintenance = MAINT_NONE;
     s.saver = 1;
     for (int i = 0; i < 1440; i++) {
         s.idle_ms = i * 500u;

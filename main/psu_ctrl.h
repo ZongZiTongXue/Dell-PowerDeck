@@ -57,9 +57,12 @@ bool psu_ctrl_alert(void);
 void psu_ctrl_clear_alert(void);
 bool psu_ctrl_take_int_event(void);
 
-bool psu_maintenance_begin(void);
+typedef enum { MAINT_NONE, MAINT_REBOOT, MAINT_OTA } maintenance_t;
+bool psu_maintenance_begin(maintenance_t action);
 void psu_maintenance_end(void);
-bool psu_maintenance(void);
+maintenance_t psu_maintenance(void);
+bool psu_standby_io_begin(void);
+void psu_standby_io_end(void);
 
 void psu_output_limit(uint16_t minutes);
 uint32_t psu_limit_seconds(void);
@@ -70,4 +73,5 @@ bool psu_boot_plan(bool cold, unsigned mode);
 void psu_inhibit_start(void);
 // -1 idle, 0 waiting for AC, positive seconds before a single restart.
 int psu_recovery_seconds(void);
+const char *psu_recovery_wait(void);
 bool psu_limit_reached(void);

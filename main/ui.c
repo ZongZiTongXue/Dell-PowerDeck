@@ -108,7 +108,7 @@ static void renderer(void *arg)
             }
         }
         if (!s_ready) continue;
-        bool blank = job.data.saver == 2 && !job.data.popup && !job.data.updating;
+        bool blank = job.data.saver == 2 && !job.data.popup && !job.data.maintenance;
         if (blank != sleeping) {
             if (!bus_enter()) continue;
             u8g2_SetPowerSave(&s_lcd, blank ? 1 : 0);

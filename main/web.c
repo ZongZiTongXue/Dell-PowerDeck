@@ -155,18 +155,29 @@ static esp_err_t api_trend(httpd_req_t *req)
     trend_point_t points[360];
     const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     const size_t count = trend_copy(points, sizeof(points) / sizeof(*points), now, 300000);
-    cJSON *root = cJSON_CreateObject();
-    if (!root) return send_json(req, root);
-    cJSON *list = cJSON_AddArrayToObject(root, "points");
-    if (!list) return send_json(req, root);
-    for (size_t i = 0; i < count; i++) {
-        cJSON *p = cJSON_CreateObject();
-        cJSON_AddNumberToObject(p, "age_ms", (double)(uint32_t)(now - points[i].stamp_ms));
-        add_sample(p, "pin", points[i].pin);
-        add_sample(p, "pout", points[i].pout);
-        cJSON_AddItemToArray(list, p);
+    // Stream a bounded buffer instead of allocating a cJSON tree for up to 360 samples.
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char chunk[768] = "{\"points\":[";
+    size_t used = strlen(chunk);
+    for (size_t i = 0; i < count; ++i) {
+        if (sizeof chunk - used < 128) {
+            if (httpd_resp_send_chunk(req, chunk, used) != ESP_OK) return ESP_FAIL;
+            used = 0;
+        }
+        int32_t age = (int32_t)(now - points[i].stamp_ms);
+        char pin[24] = "null", pout[24] = "null";
+        if (isfinite(points[i].pin)) snprintf(pin, sizeof pin, "%.8g", (double)points[i].pin);
+        if (isfinite(points[i].pout)) snprintf(pout, sizeof pout, "%.8g", (double)points[i].pout);
+        int n = snprintf(chunk + used, sizeof chunk - used,
+                         "%s{\"age_ms\":%ld,\"pin\":%s,\"pout\":%s}", i ? "," : "",
+                         age < 0 ? 0L : (long)age, pin, pout);
+        if (n < 0 || (size_t)n + 2 > sizeof chunk - used) return ESP_FAIL;
+        used += n;
     }
-    return send_json(req, root);
+    memcpy(chunk + used, "]}", 2);
+    if (httpd_resp_send_chunk(req, chunk, used + 2) != ESP_OK) return ESP_FAIL;
+    return httpd_resp_send_chunk(req, NULL, 0);
 }
 
 static esp_err_t api_screen(httpd_req_t *req)
@@ -211,6 +222,7 @@ static esp_err_t api_status(httpd_req_t *req)
     cJSON_AddStringToObject(r, "alarm_hint", msg.hint);
     cJSON_AddNumberToObject(r, "alarm_code", alarm);
     cJSON_AddNumberToObject(r, "recovery_seconds", psu_recovery_seconds());
+    cJSON_AddStringToObject(r, "recovery_wait", psu_recovery_wait());
     cJSON_AddBoolToObject(r, "oled", ui_ready());
     cJSON_AddNumberToObject(r, "limit_remaining", psu_limit_seconds());
     cJSON_AddBoolToObject(r, "limit_reached", psu_limit_reached());
@@ -264,6 +276,7 @@ static esp_err_t api_status(httpd_req_t *req)
         settings_unlock();
         cJSON_AddNumberToObject(r, "cool_mode", mode);
         cJSON_AddBoolToObject(r, "fan_manual", f.manual);
+        cJSON_AddBoolToObject(r, "fan_standby", f.standby);
         cJSON_AddBoolToObject(r, "fan_rule", f.rule);
         cJSON_AddBoolToObject(r, "fan_failed", f.failed);
         cJSON_AddBoolToObject(r, "fan_no_sensor", f.no_sensor);
@@ -368,7 +381,7 @@ static esp_err_t api_cooling(httpd_req_t *req)
     if (read_body(req, buf, sizeof buf) < 0) return send_err(req, "温控参数不完整");
     cJSON *j = cJSON_Parse(buf);
     if (!j) return send_err(req, "温控格式错误");
-    cooling_t next = {.version = 1};
+    cooling_t next = {.version = COOL_VERSION};
     cJSON *temp = cJSON_GetObjectItem(j, "temp"), *speed = cJSON_GetObjectItem(j, "speed");
     bool ok = cooling_byte(cJSON_GetObjectItem(j, "mode"), &next.mode) &&
               cooling_byte(cJSON_GetObjectItem(j, "source"), &next.source) &&
@@ -380,7 +393,7 @@ static esp_err_t api_cooling(httpd_req_t *req)
              cooling_byte(cJSON_GetArrayItem(speed, i), &next.speed[i]);
     }
     cJSON_Delete(j);
-    if (!ok || !cooling_valid(&next)) return send_err(req, "温度须依次升高，风扇比例须为 1–100% 且不能下降");
+    if (!ok || !cooling_valid(&next)) return send_err(req, "温度须依次升高，风扇比例须为 1–100%");
     if (!settings_lock()) return send_err(req, "设备忙，请重试");
     bool saved = cooling_save(&next);
     if (saved) sched_fan_resume();
@@ -395,28 +408,33 @@ static esp_err_t api_fan(httpd_req_t *req)
     cJSON *j = cJSON_Parse(buf);
     if (!j) return send_err(req, "bad json");
     double pct = jnum(j, "percent", NAN);
+    bool standby = cJSON_IsTrue(cJSON_GetObjectItem(j, "standby"));
     cJSON_Delete(j);
     if (!isfinite(pct) || pct < 0 || pct > 100 || pct != floor(pct))
         return send_err(req, "请输入 0–100 的整数，0 表示系统自动");
-    if (psu_ctrl_state() != PSU_STATE_ON) return send_err(req, "仅在输出运行时允许调速");
+    if (psu_ctrl_state() != (standby ? PSU_STATE_OFF : PSU_STATE_ON))
+        return send_err(req, "输出状态已变化，请重新确认调速目标");
     if (!settings_lock()) return send_err(req, "设备忙，请重试");
-    bool rule = sched_fan_status().rule;
-    esp_err_t result = sched_fan_manual((uint8_t)pct);
+    bool rule = !standby && sched_fan_status().rule;
+    esp_err_t result = standby ? sched_fan_standby((uint8_t)pct) : sched_fan_manual((uint8_t)pct);
     settings_unlock();
     if (rule) return send_err(req, "风扇规则正在生效，暂停规则后可手动调速");
+    if (standby && result == ESP_ERR_INVALID_STATE)
+        return send_err(req, "待机调速未执行。请确认 AC 正常、PWR_OK 已释放且 PMBus 状态稳定。");
     if (result == ESP_ERR_INVALID_STATE)
         return send_err(req, "输出未就绪或总线不可用，请核对输出状态和 PMBus 连接。");
     if (result == ESP_ERR_NOT_SUPPORTED) return send_err(req, "风扇使用 RPM 转速模式，已取消百分比写入。");
     if (result == ESP_ERR_INVALID_RESPONSE)
         return send_err(
             req, "未确认风扇支持百分比调速。若实物为 D495E-S1，请在待机时到设备设置选择 D495E-S1 解码。");
-    if (result != ESP_OK) return send_err(req, "电源未确认 0x3B 风扇命令，请检查 PMBus 和电源告警。");
+    if (result != ESP_OK) return send_err(req, standby ? "待机指令未确认，电源可能不支持待机调速。"
+                                                     : "电源未确认 0x3B 风扇命令，请检查 PMBus 和电源告警。");
     return send_ok(req);
 }
 
 static esp_err_t api_reboot(httpd_req_t *req)
 {
-    if (!psu_maintenance_begin()) return send_err(req, "请先关闭输出并清除故障");
+    if (!psu_maintenance_begin(MAINT_REBOOT)) return send_err(req, "请先关闭输出并清除故障");
     send_ok(req);
     vTaskDelay(pdMS_TO_TICKS(300));
     esp_restart();
@@ -450,6 +468,7 @@ static esp_err_t api_settings_get(httpd_req_t *req)
     cJSON_AddStringToObject(r, "sta_ssid", c->sta_ssid);
     cJSON_AddStringToObject(r, "sta_pass_set", c->sta_pass[0] ? "yes" : "");
     cJSON_AddBoolToObject(r, "ap_enabled", c->ap_enabled);
+    cJSON_AddBoolToObject(r, "keep_ap", c->keep_ap);
     cJSON_AddStringToObject(r, "ap_ssid", c->ap_ssid);
     cJSON_AddStringToObject(r, "ap_pass_set", c->ap_pass[0] ? "yes" : "");
     cJSON_AddNumberToObject(r, "brightness", c->brightness);
@@ -490,6 +509,7 @@ static esp_err_t api_settings_post(httpd_req_t *req)
     app_settings_t *c = &next;
     cJSON *v;
     if ((v = cJSON_GetObjectItem(j, "wifi_enabled")) && cJSON_IsBool(v)) c->wifi_enabled = cJSON_IsTrue(v);
+    if ((v = cJSON_GetObjectItem(j, "keep_ap")) && cJSON_IsBool(v)) c->keep_ap = cJSON_IsTrue(v);
     if ((v = cJSON_GetObjectItem(j, "ap_enabled")) && cJSON_IsBool(v)) c->ap_enabled = cJSON_IsTrue(v);
     if ((v = cJSON_GetObjectItem(j, "sta_ssid")) && cJSON_IsString(v))
         strlcpy(c->sta_ssid, v->valuestring, sizeof(c->sta_ssid));
@@ -582,7 +602,8 @@ static esp_err_t api_deck_post(httpd_req_t *req)
         cJSON_Delete(j);
         return send_err(req, "配置不可用");
     }
-    deck_settings_t d = deck_get();
+    deck_settings_t d = deck_get(), before = d;
+    int page = -1;
     bool ok = true;
     cJSON *v;
     cJSON_ArrayForEach(v, j)
@@ -603,6 +624,11 @@ static esp_err_t api_deck_post(httpd_req_t *req)
         if (n < 0 || n > 65535 || n != floor(n)) {
             ok = false;
             break;
+        }
+        if (!strcmp(v->string, "page")) {
+            if (n >= PAGE_COUNT) ok = false;
+            page = (int)n;
+            continue;
         }
         // Validate against the storage width before narrowing a JSON number.
 #define SET_FIELD(k)                                                                                         \
@@ -638,7 +664,8 @@ static esp_err_t api_deck_post(httpd_req_t *req)
         ok = false;
     }
     if (d.profile != deck_get().profile && psu_ctrl_state() != PSU_STATE_OFF) ok = false;
-    ok = ok && deck_save(&d);
+    ok = ok && (!memcmp(&before, &d, sizeof d) || deck_save(&d));
+    if (ok && page >= 0) ui_preview(-1, page);
     settings_unlock();
     cJSON_Delete(j);
     if (!ok) return send_err(req, "保存失败，请检查范围。更换解码需先待机");
@@ -1080,7 +1107,7 @@ static esp_err_t receive_ota(httpd_req_t *req)
 
 static esp_err_t api_ota_post(httpd_req_t *req)
 {
-    if (!psu_maintenance_begin()) return send_err(req, "请先进入待机");
+    if (!psu_maintenance_begin(MAINT_OTA)) return send_err(req, "请先进入待机");
     esp_err_t e = receive_ota(req);
     psu_maintenance_end();
     return e;

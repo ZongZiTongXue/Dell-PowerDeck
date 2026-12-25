@@ -30,6 +30,17 @@ static bool release_pending;
 static uint32_t retry_at;
 static int manual_target;
 static int last_rule = -1;
+// A standby command is sent once. The running policy takes over on the next output session.
+esp_err_t sched_fan_standby(uint8_t percent)
+{
+    esp_err_t err = pmbus_write_standby_fan(percent);
+    if (err == ESP_OK) {
+        fan = (fan_status_t){.sent = percent, .standby = true};
+        release_pending = percent != 0;
+        last_rule = -1;
+    }
+    return err;
+}
 
 fan_status_t sched_fan_status(void) { return fan; }
 
@@ -49,6 +60,7 @@ esp_err_t sched_fan_manual(uint8_t percent)
     if (fan.rule) return ESP_ERR_INVALID_STATE;
     esp_err_t err = send_target(percent);
     if (err == ESP_OK) {
+        fan.standby = false;
         manual_target = percent;
         fan.manual = true;
         fan.no_sensor = false;
@@ -58,6 +70,7 @@ esp_err_t sched_fan_manual(uint8_t percent)
 
 void sched_fan_resume(void)
 {
+    if (fan.standby) return;
     fan.manual = false;
     fan.failed = false;
     fan.sent = -1;
@@ -85,10 +98,11 @@ static int curve_percent(const cooling_t *c, const pmbus_data_t *pm)
 static void fan_tick(uint32_t now, const pmbus_data_t *pm, bool on, int rule)
 {
     if (!on) {
-        fan = (fan_status_t){.sent = -1};
+        if (!fan.standby || psu_ctrl_state() != PSU_STATE_OFF) fan = (fan_status_t){.sent = -1};
         last_rule = -1;
         return;
     }
+    if (fan.standby) fan = (fan_status_t){.sent = -1};
     if (!pm || !pm->online || !psu_ctrl_pwr_ok() || psu_maintenance()) {
         fan.sent = -1; // re-apply after bus recovery
         fan.rule = false;

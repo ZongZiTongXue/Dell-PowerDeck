@@ -33,14 +33,17 @@ with sync_playwright() as pw:
         page.wait_for_timeout(240)
         assert not page.evaluate('document.body.scrollWidth-innerWidth') and not errors
         if width in (1440,390):page.screenshot(path=f'docs/previews/cooling-{width}.png')
-    knot=page.locator('[data-knot="2"]').bounding_box()
+    assert page.locator('[data-knot]').count()==9
+    for i in (3,4,5):page.locator(f'[name=speed{i}]').fill('100')
+    knot=page.locator('[data-knot="4"]').bounding_box()
     x,y=knot['x']+14,knot['y']+14
-    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+8,y-12,steps=4);page.mouse.up()
-    assert int(page.locator('[name=speed2]').input_value())>60
+    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+85,steps=4);page.mouse.up()
+    assert int(page.locator('[name=speed4]').input_value())<65
+    assert page.evaluate('controls.speed3.value==="100" && controls.speed5.value==="100" && validCurve(coolingDraft())')
     page.locator('#resetCurve').click()
-    page.locator('#coolForm [name=temp2]').fill('40');page.locator('#coolForm button.primary').click()
+    page.locator('#coolForm [name=temp4]').fill('40');page.locator('#coolForm button.primary').click()
     assert '检查' in page.locator('#message').text_content();page.locator('#confirm').click();page.wait_for_selector('#modal',state='hidden')
-    page.locator('#coolForm [name=temp2]').fill('50');page.locator('#coolForm button.primary').click()
+    page.locator('#coolForm [name=temp4]').fill('50');page.locator('#coolForm button.primary').click()
     page.wait_for_function('document.querySelector("#modalTitle").textContent.includes("温控曲线")')
     page.locator('#confirm').click();page.wait_for_function('mock.settings.cooling?.mode===2 && d.fan_sent===49')
     page.locator('#coolForm [name=mode][value="1"]').check();page.locator('#coolForm [name=fixed]').fill('67')
@@ -69,7 +72,9 @@ with sync_playwright() as pw:
             for(let y=0;y<64;y++)for(let x=0;x<128;x++)if(!!(raw[x+128*(y>>3)]&(1<<(y%8)))!==(pixels[4*(128*y+x)]>3))return false;return true;})''')
     page.locator('#prevPreview').click(); assert page.evaluate('previewPage.value')=='9'
     page.locator('[name=start_page] + .choice').click();page.locator('#choices [role=option]').filter(has_text='系统').click();page.locator('#styles label').nth(5).click()
-    page.wait_for_function('mock.deck.style===5 && mock.deck.start_page===8')
+    page.wait_for_function('mock.deck.style===5 && mock.deck.start_page===8 && sampleData.current_page===9')
+    page.locator('#nextPreview').click();page.locator('#styles label').nth(5).click()
+    page.wait_for_function('sampleData.current_page===0 && mock.deck.start_page===8')
     page.locator('#styles label').nth(3).click()
     page.wait_for_function('mock.deck.style===3'); assert page.evaluate('mock.deck.double_click===2 && mock.deck.triple_click===1')
     page.locator('[data-page="7"]').click();page.wait_for_function('sampleData.current_page===7')
@@ -79,6 +84,8 @@ with sync_playwright() as pw:
     assert page.locator('[name=ac_delay]').is_disabled()
     page.locator('[name=boot_mode] + .choice').click();page.locator('#choices [role=option]').filter(has_text='恢复掉电前状态').click()
     page.locator('[name=fast_boot]').check();page.locator('[name=ac_recover]').check()
+    assert 'Fast Boot' in page.locator('.fastBoot').text_content()
+    page.locator('[name=ac_delay]').fill('0');assert '无额外延迟' in page.locator('#bootHint').text_content()
     page.locator('[name=ac_delay]').fill('7');assert '7 秒' in page.locator('#bootHint').text_content()
     page.wait_for_selector('#toast',state='hidden',timeout=6000)
     page.locator('[name=ac_delay]').blur();page.mouse.move(0,0)
@@ -103,10 +110,10 @@ with sync_playwright() as pw:
     save_network.click();page.locator('#confirm').click()
     page.wait_for_function('!mock.settings.wifi_enabled && !mock.settings.ap_enabled && mock.settings.confirm_offline')
     assert page.evaluate('!mock.settings.standby_eco && mock.settings.tx_dbm===14')
-    for label,mask in [('仅连路由器',2),('仅设备热点',1),('热点 + 路由器',3)]:
+    for label,mask in [('仅连路由器',2),('仅设备热点',1),('热点 + 路由器',7),('自动切换',3)]:
         choose_network('boot_network',label);save_network.click()
         if mask==2:page.locator('#confirm').click()
-        page.wait_for_function('m=>+mock.settings.ap_enabled+2*mock.settings.wifi_enabled===m',arg=mask)
+        page.wait_for_function('m=>+mock.settings.ap_enabled+2*mock.settings.wifi_enabled+4*mock.settings.keep_ap===m',arg=mask)
     assert page.locator('#source-vout').text_content()=='12.603' and page.locator('#adjust-vout').text_content()=='12.220'
     page.locator('#calFields [name=vout]').fill('0.12');assert page.locator('#adjust-vout').text_content()=='12.723'
     page.locator('#resetCal').click();assert page.locator('#adjust-vout').text_content()=='12.220'
@@ -133,6 +140,8 @@ with sync_playwright() as pw:
     assert '上次输出时长' in page.locator('#signals').text_content()
     page.evaluate('sampleData.alarm="电源过温";sampleData.alarm_id="P201";sampleData.alarm_hint="请检查风道和风扇";sampleData.alarm_code=4;refresh()');page.wait_for_selector('#modal[open]');assert page.locator('#modalTitle').text_content()=='P201 · 电源过温'
     page.evaluate('Object.assign(sampleData,{state:"FAULT",alarm:"AC 输入异常",alarm_id:"E003",alarm_code:65539,alarm_hint:"请检查交流供电"});refresh()')
+    page.wait_for_selector('#state.bad')
+    assert page.locator('#state').evaluate('''el=>{const i=getComputedStyle(el,'::before');return i.width==='16px' && i.maskImage.includes('svg') && !i.content.includes('!')}''')
     page.wait_for_function('document.querySelector("#modalTitle").textContent.includes("E003")'); assert '输出已关断' in page.locator('#message').text_content();page.locator('#confirm').click();page.wait_for_selector('#diagnostics:visible');assert 'E003' in page.locator('#faultDetail').text_content()
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='未知错误').click();page.locator('#tryAlarm').click();page.wait_for_selector('#modal[open]');assert '未知错误' in page.locator('#modalTitle').text_content();page.locator('#confirm').click()
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='恢复正常').click();page.locator('#tryAlarm').click();page.wait_for_function('!d.alarm_code')

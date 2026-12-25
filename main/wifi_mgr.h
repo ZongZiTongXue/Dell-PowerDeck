@@ -7,6 +7,7 @@
 typedef struct {
     bool started;
     bool sta_connected, temporary_ap;
+    char sta_ssid[33];
     char sta_ip[16];
     char ap_ip[16];
 } wifi_status_t;

@@ -55,12 +55,13 @@ typedef struct {
     uint8_t period_count;
     period_task_t period_tasks[MAX_PERIOD_TASKS];
     uint8_t cond_count;
+    bool keep_ap; /* v3 reuses padding before the aligned task array */
     cond_task_t cond_tasks[MAX_COND_TASKS];
     uint32_t next_task_id;
 } app_settings_t;
 
 #define SETTINGS_MAGIC 0x44343935u /* 'D495' */
-#define SETTINGS_VERSION 2         /* v2: default AP password removed (open AP) */
+#define SETTINGS_VERSION 3         /* v3: hide the fallback AP after STA obtains an IP */
 
 /* Offset calibration, stored separately in NVS (key "cal") so the size of
  * app_settings_t does not change.  Value = measured_pmbus_value - offset. */
@@ -156,7 +157,8 @@ page_order_t page_order_get(void);
 bool page_order_save(page_order_t order);
 
 // Separate versioned NVS blob. Do not grow the legacy settings structs.
-#define COOL_POINTS 5
+#define COOL_POINTS 9
+#define COOL_VERSION 2
 enum { COOL_AUTO, COOL_FIXED, COOL_CURVE };
 typedef struct {
     uint8_t version, mode, source, fixed; // source 0 = hottest available, 1..3 = T1..T3

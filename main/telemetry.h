@@ -31,7 +31,7 @@ enum { ST_BYTE, ST_VOUT, ST_IOUT, ST_INPUT, ST_TEMP, ST_CML, ST_OTHER, ST_MFR, S
 typedef struct {
     bool online, status_valid, vout_estimated, vout_ratio;
     uint8_t address, profile, vout_retries;
-    uint32_t last_update_ms, sampled_ms, failed, polls;
+    uint32_t last_update_ms, started_ms, sampled_ms, failed, polls;
     int16_t vout_mode, revision, capability, fan_config, status[ST_COUNT];
     uint16_t status_word, raw[CHANNEL_COUNT];
     uint32_t raw_mask;

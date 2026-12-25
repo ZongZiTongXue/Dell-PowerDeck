@@ -18,6 +18,7 @@
 static const char *TAG = "pmbus";
 
 static i2c_master_dev_handle_t s_dev;
+static i2c_master_bus_handle_t s_bus;
 static uint8_t s_addr7;
 static pmbus_data_t s_last;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -136,6 +137,46 @@ esp_err_t pmbus_clear_faults(void)
     return e;
 }
 
+// CLEAR_FAULTS is global. Only acknowledge a residual, isolated input undervoltage
+// after a real AC interruption on an identified D495E-S1. Never clear a mixed fault.
+static bool input_only(const pmbus_data_t *d)
+{
+    int input = d->status[ST_INPUT], cml = d->status[ST_CML];
+    float vin = linear11(d->raw[VIN]);
+    return d->online && d->status_valid && (d->status_word & 0x2008) &&
+           !(d->status_word & ~0x284au) && (d->status_word & 0x40) &&
+           input > 0 && !(input & ~0x38) && d->status[ST_IOUT] == 0 &&
+           d->status[ST_VOUT] == 0 && d->status[ST_TEMP] == 0 &&
+           (!(d->status_word & 2) || (cml >= 0 && !(cml & ~0xc0))) &&
+           (d->raw_mask & (1U << VIN)) && vin >= 100 && vin <= 240 &&
+           voltage_profile(PROFILE_AUTO, d->mfr_model) == PROFILE_D495;
+}
+
+bool pmbus_ack_input_loss(const pmbus_data_t *sample)
+{
+    if (!input_only(sample) || !bus_enter()) return false;
+    // Recheck at the point of use, under the same lock as the command.
+    pmbus_data_t fresh = *sample;
+    bool ok = read_word(0x88, &fresh.raw[VIN]) == ESP_OK;
+    for (int i = ST_VOUT; ok && i <= ST_CML; ++i) {
+        uint8_t value = 0;
+        ok = read_byte(0x79 + i, &value) == ESP_OK;
+        fresh.status[i] = value;
+    }
+    if (ok && read_word(0x79, &fresh.status_word) == ESP_OK && input_only(&fresh) &&
+        psu_ctrl_fault() == PSU_FAULT_AC_LOST && psu_recovery_seconds() >= 0 &&
+        psu_ctrl_ac_ok() && !psu_ctrl_pwr_ok() && !psu_maintenance()) {
+        esp_err_t result = send_cmd(0x03);
+        ESP_LOGW(TAG, "AC recovery: isolated input latch, CLEAR_FAULTS result %d", (int)result);
+        (void)result;
+        bus_leave();
+        pmbus_refresh();
+        return true; // one attempt even if the PSU did not ACK
+    }
+    bus_leave();
+    return false;
+}
+
 // 0xff is the placeholder seen on unsupported registers. Never send a percentage to an RPM device.
 fan_mode_t pmbus_fan_mode(const pmbus_data_t *d)
 {
@@ -147,14 +188,30 @@ fan_mode_t pmbus_fan_mode(const pmbus_data_t *d)
     return FAN_PROBE;
 }
 
-esp_err_t pmbus_write_fan_percent(uint8_t percent)
+static bool fan_state_ok(bool standby)
+{
+    if (psu_maintenance()) return false;
+    if (standby) return psu_ctrl_state() == PSU_STATE_OFF && psu_ctrl_ac_ok() && !psu_ctrl_pwr_ok();
+    return psu_ctrl_state() == PSU_STATE_ON && psu_ctrl_pwr_ok();
+}
+
+static bool standby_ready(const pmbus_data_t *d)
+{
+    int cml = d->status[ST_CML];
+    return d->status_valid && !(d->status_word & ~0x0842u) && !output_trip(d) &&
+           !((d->status_word & 2) && cml > 0 && cml < 255 && (cml & 0x39)) &&
+           !psu_ctrl_ps_int_low() && (uint32_t)(esp_timer_get_time() / 1000) - d->sampled_ms <= 1500;
+}
+
+static esp_err_t write_fan(uint8_t percent, bool standby)
 {
     if (percent > 100) return ESP_ERR_INVALID_ARG;
-    if (psu_ctrl_state() != PSU_STATE_ON || !psu_ctrl_pwr_ok() || !bus_enter()) return ESP_ERR_INVALID_STATE;
+    if (!fan_state_ok(standby) || !bus_enter()) return ESP_ERR_INVALID_STATE;
     pmbus_data_t d;
     pmbus_snapshot(&d);
     esp_err_t e = ESP_ERR_INVALID_STATE;
-    if (d.online) {
+    // Do not establish a new standby override on an alarm. Allow returning control to the PSU.
+    if (d.online && (!standby || !percent || standby_ready(&d))) {
         // Refresh a mode cached during standby. This one read does not enable the extended register set.
         uint8_t byte;
         if (read_byte(0x3A, &byte) == ESP_OK && byte != 0xff) d.fan_config = byte;
@@ -163,7 +220,7 @@ esp_err_t pmbus_write_fan_percent(uint8_t percent)
             e = ESP_ERR_NOT_SUPPORTED;
         else if (mode == FAN_PROBE)
             e = ESP_ERR_INVALID_RESPONSE;
-        else if (psu_ctrl_state() == PSU_STATE_ON && psu_ctrl_pwr_ok()) {
+        else if (fan_state_ok(standby) && (!standby || !percent || standby_ready(&d))) {
             // v0.6.5 FAN_COMMAND_1: LINEAR11, exponent zero, low byte first.
             e = write_word(0x3B, percent);
         }
@@ -171,6 +228,19 @@ esp_err_t pmbus_write_fan_percent(uint8_t percent)
     bus_leave();
     pmbus_refresh();
     return e;
+}
+
+esp_err_t pmbus_write_fan_percent(uint8_t percent)
+{
+    return write_fan(percent, false);
+}
+
+esp_err_t pmbus_write_standby_fan(uint8_t percent)
+{
+    if (!psu_standby_io_begin()) return ESP_ERR_INVALID_STATE;
+    esp_err_t result = write_fan(percent, true);
+    psu_standby_io_end();
+    return result;
 }
 
 static int16_t byte_or_missing(uint8_t reg)
@@ -226,6 +296,28 @@ static void identity(pmbus_data_t *d, const pmbus_data_t *prev, bool refresh, bo
     }
 }
 
+// Called by the sole polling task while holding the shared OLED/PMBus lock.
+// Reprobe only a nonresponding bus. A valid fault response is not a bus failure.
+static bool repair_bus(const pmbus_data_t *d, uint32_t now)
+{
+    static unsigned misses, attempts;
+    static uint32_t last;
+    if (!psu_ctrl_ac_ok() || (d->status_valid && d->status_word != 0xffff)) {
+        misses = attempts = 0;
+        return false;
+    }
+    psu_state_t state = psu_ctrl_state();
+    if (!s_bus || psu_maintenance() || psu_ctrl_pwr_ok() ||
+        !(state == PSU_STATE_OFF || state == PSU_STATE_FAULT)) return false;
+    if (attempts >= 3 || ++misses < 2 || (attempts && now - last < 2500)) return false;
+    last = now;
+    ++attempts;
+    esp_err_t result = i2c_master_bus_reset(s_bus);
+    if (result == ESP_OK) result = i2c_master_probe(s_bus, s_addr7, PMBUS_TIMEOUT_MS);
+    ESP_LOGW(TAG, "I2C recovery %u, probe 0x%02x: %d", attempts, s_addr7, (int)result);
+    return true;
+}
+
 static void poll_task(void *arg)
 {
     pmbus_data_t d, prev;
@@ -248,6 +340,7 @@ static void poll_task(void *arg)
         }
         // Reproduce the original 0.6.5 order. An OLED frame must never split this group.
         bool running = psu_ctrl_state() == PSU_STATE_ON && psu_ctrl_pwr_ok();
+        d.started_ms = (uint32_t)(esp_timer_get_time() / 1000);
         d.vout_mode = byte_or_missing(0x20);
         bool vout = sample_word(&d, VOUT, 0x8b, 0);
         bool iout = sample_word(&d, IOUT, 0x8c, cal.iout);
@@ -305,6 +398,7 @@ static void poll_task(void *arg)
             }
         } else
             d.failed = 6;
+        bool repaired = repair_bus(&d, (uint32_t)(esp_timer_get_time() / 1000));
         bus_leave();
         if (d.polls == 1 || prev.vout_mode != d.vout_mode || prev.vout_retries != d.vout_retries)
             ESP_LOGI(TAG, "VOUT mode=%d raw=%u retry=%u result=%.3f %s", d.vout_mode, d.raw[VOUT],
@@ -326,12 +420,15 @@ static void poll_task(void *arg)
         prev = d;
         int delay = (psu_ctrl_state() == PSU_STATE_ON ? PSU_TELEMETRY_ON_MS : PSU_TELEMETRY_OFF_MS) -
                     (int)((esp_timer_get_time() - start) / 1000);
+        if (repaired) delay = 50;
+        else if (psu_recovery_seconds() >= 0 && psu_ctrl_ac_ok() && delay > 350) delay = 350;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay > 30 ? delay : 30));
     }
 }
 
 void pmbus_prepare(i2c_master_bus_handle_t bus)
 {
+    s_bus = bus;
     telemetry_reset(&s_last);
     s_last.address = s_addr7 = deck_get().address;
     if (!bus) {

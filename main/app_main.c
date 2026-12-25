@@ -156,7 +156,9 @@ static void run_controller(deck_settings_t cfg);
 static bool run_startup(deck_settings_t cfg, bool *temporary_ap)
 {
     startup_t boot = {.start = now_ms(), .fast = cfg.fast_boot && !cfg.self_test};
-    screen_t s = {.cfg = cfg, .ap_disabled = !settings_get()->ap_enabled};
+    const app_settings_t *net = settings_get();
+    bool can_hide_ap = !net->ap_enabled || (net->wifi_enabled && *net->sta_ssid && !net->keep_ap);
+    screen_t s = {.cfg = cfg, .ap_disabled = can_hide_ap};
     uint32_t frame = 0;
     while (true) {
         psu_ctrl_tick();
@@ -166,25 +168,41 @@ static bool run_startup(deck_settings_t cfg, bool *temporary_ap)
         pmbus_snapshot(&s.pm);
         psu_supervise(&s.pm, pressed);
         bool test = cfg.self_test && (boot.active || (now - boot.start >= 300 && psu_auto_ready(&s.pm)));
+        // A press that starts on the fault screen belongs to that screen, even if AC just returned.
+        if (pressed && s.popup) return false;
         boot_phase_t phase = startup_step(&boot, now, pressed, test);
+        psu_fault_t fault = psu_ctrl_fault();
+        // Show missing AC promptly without latching a fault while the PSU is still powering up.
+        if (!fault && !psu_ctrl_ac_ok() && psu_ctrl_state() == PSU_STATE_OFF &&
+            (now - boot.start >= 100 || phase == BOOT_DONE)) fault = PSU_FAULT_AC_LOST;
+        if (fault) {
+            s.state = PSU_STATE_FAULT;
+            s.alarm = 0x10000u | fault;
+            s.elapsed = now - boot.start;
+            if (!s.popup || phase == BOOT_DONE || now - frame >= 60) {
+                s.popup = true;
+                ui_submit(&s, fault == PSU_FAULT_AC_LOST ? 8 : 100);
+                frame = now;
+            }
+        }
         s.ap_requested = *temporary_ap = s.ap_disabled && boot.ap_requested;
         if (phase == BOOT_DONE) {
             if (cfg.self_test && !boot.cancelled && !boot.holding && psu_ctrl_ac_ok()) psu_inhibit_start();
             return !boot.cancelled && (!cfg.self_test || boot.holding) && psu_ctrl_state() == PSU_STATE_OFF;
         }
-        if (boot.fast && phase == BOOT_LOADING && !boot.cancelled && !psu_ctrl_fault()) {
+        if (fault || (boot.fast && phase == BOOT_LOADING && !boot.cancelled && !s.popup)) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
         if (phase == BOOT_SAVED && !settings_factory_reset()) phase = BOOT_FAILED;
-        if (phase != s.boot || now - frame >= 60) {
+        if (phase != s.boot || s.popup || now - frame >= 60) {
             frame = now;
             s.boot = phase;
             s.elapsed = now - boot.start;
             s.progress = boot.progress;
             s.state = psu_ctrl_state();
-            s.alarm = psu_ctrl_fault() ? 0x10000u | psu_ctrl_fault() : 0;
-            s.popup = s.alarm && phase < BOOT_RESET;
+            s.alarm = 0;
+            s.popup = false;
             ui_submit(&s, 100);
         }
         if (phase == BOOT_SAVED) {
@@ -351,9 +369,8 @@ static void update_cpu_policy(bool standby)
 static void run_controller(deck_settings_t cfg)
 {
     screen_t s = {.cfg = cfg, .page = cfg.start_page};
-    strlcpy(s.ssid, wifi_mgr_ssid(), sizeof(s.ssid));
     uint32_t activity = now_ms(), since = activity, last_frame = 0, missing = 0;
-    bool suspect = false;
+    bool suspect = false, ac_returned = false;
     uint8_t prev_brightness = settings_get()->brightness;
     psu_state_t press_state = PSU_STATE_OFF;
     uint32_t press_alarm = 0;
@@ -365,7 +382,11 @@ static void run_controller(deck_settings_t cfg)
         uint32_t now = now_ms();
         pmbus_snapshot(&s.pm);
         bool abort_recovery = psu_recovery_seconds() >= 0 && gpio_get_level(PIN_BOOT_BUTTON) == BOARD_BTN_ACTIVE_LEVEL;
+        bool ac_back = psu_ctrl_ac_ok();
+        if (ac_back && !ac_returned) pmbus_refresh();
+        ac_returned = ac_back;
         psu_supervise(&s.pm, abort_recovery);
+        s.recovery_wait = psu_recovery_wait();
         if (abort_recovery) s_button = (button_t){.blocked = true, .raw = true, .changed = now};
         int recovery = psu_recovery_seconds();
         s.recovery = recovery < 0 ? 0 : recovery == 0 ? 255 : (uint8_t)recovery;
@@ -381,11 +402,13 @@ static void run_controller(deck_settings_t cfg)
             suspect = false;
         cfg = deck_get();
         psu_output_limit(cfg.max_minutes);
-        if (s.state != psu_ctrl_state() || s.updating != psu_maintenance() || cfg.saver_s != s.cfg.saver_s ||
+        maintenance_t maintenance = psu_maintenance();
+        bool maintenance_changed = maintenance != s.maintenance;
+        if (s.state != psu_ctrl_state() || maintenance_changed || cfg.saver_s != s.cfg.saver_s ||
             cfg.saver_mode != s.cfg.saver_mode)
             activity = now;
         s.state = psu_ctrl_state();
-        s.updating = psu_maintenance();
+        s.maintenance = maintenance;
         if (cfg.start_page != s.cfg.start_page || cfg.style != s.cfg.style) {
             select_page(&s, cfg.start_page != s.cfg.start_page ? cfg.start_page : s.page, now, &since);
             activity = now;
@@ -394,12 +417,12 @@ static void run_controller(deck_settings_t cfg)
         s.order = page_order_get();
         uint8_t level = settings_get()->brightness;
         int jump = ui_view(&level);
-        if (jump >= 0 && !s.updating && !s.popup) {
+        if (jump >= 0 && !s.maintenance && !s.popup) {
             select_page(&s, jump, now, &since);
             activity = now;
         }
         uint32_t alarm = alarm_code(&s.pm, psu_ctrl_fault(), psu_ctrl_alert());
-        bool standby = cfg.standby_eco && s.state == PSU_STATE_OFF && !alarm && !s.updating;
+        bool standby = cfg.standby_eco && s.state == PSU_STATE_OFF && !alarm && !s.maintenance;
         update_cpu_policy(standby);
         bool alarm_changed = s.alarm != alarm;
         if (alarm_changed) {
@@ -426,14 +449,14 @@ static void run_controller(deck_settings_t cfg)
             press_state = s.state;
             press_ms = cfg.hold_ms;
             press_alarm = alarm;
-            press_cancelled = s.updating;
+            press_cancelled = s.maintenance;
         }
         if (s_button.down &&
-            (s.state != press_state || alarm != press_alarm || s.updating || press_ms != cfg.hold_ms))
+            (s.state != press_state || alarm != press_alarm || s.maintenance || press_ms != cfg.hold_ms))
             press_cancelled = true;
         s.hold = press_cancelled ? 0 : button_progress(&s_button, now, cfg.hold_ms);
         if (s_button.down) activity = now;
-        if (ev && !s.updating && !alarm_changed) {
+        if (ev && !s.maintenance && !alarm_changed) {
             activity = now;
             if (ev == BTN_HOLD && !press_cancelled) {
                 if (s.state == PSU_STATE_ON || s.state == PSU_STATE_STARTING)
@@ -463,7 +486,7 @@ static void run_controller(deck_settings_t cfg)
         // Slow down rendering only after inactivity. Button feedback and alerts stay responsive.
         uint32_t frame_ms = standby && now - activity > 5000 && !s_button.down && !ev && jump < 0
                                 ? (s.saver ? 500 : 200) : 100;
-        if (alarm_changed || now - last_frame >= frame_ms) {
+        if (alarm_changed || maintenance_changed || now - last_frame >= frame_ms) {
             last_frame = now;
             system_info_tick(now);
             s.sys = system_info_get();
@@ -475,6 +498,10 @@ static void run_controller(deck_settings_t cfg)
             if (s.page == PAGE_NET && !s.saver) {
                 wifi_status_t wifi;
                 wifi_mgr_get_status(&wifi);
+                s.network_started = wifi.started;
+                s.sta_enabled = wifi.sta_ssid[0] != 0;
+                bool use_sta = wifi.sta_ip[0] || !wifi.ap_ip[0];
+                strlcpy(s.ssid, use_sta ? wifi.sta_ssid : wifi_mgr_ssid(), sizeof s.ssid);
                 strlcpy(s.sta_ip, wifi.sta_ip, sizeof s.sta_ip);
                 strlcpy(s.ap_ip, wifi.ap_ip, sizeof s.ap_ip);
             }
@@ -484,7 +511,7 @@ static void run_controller(deck_settings_t cfg)
                 prev_brightness = level;
             }
             s.idle_ms = now - activity;
-            s.saver = s.state == PSU_STATE_OFF && !s.updating && !s.alarm && !s_button.down &&
+            s.saver = s.state == PSU_STATE_OFF && !s.maintenance && !s.alarm && !s_button.down &&
                               !s_button.clicks && cfg.saver_s && s.idle_ms >= cfg.saver_s * 1000u
                           ? cfg.saver_mode
                           : 0;
@@ -494,8 +521,9 @@ static void run_controller(deck_settings_t cfg)
                 // “关闭显示” mode powers down the OLED panel.
                 level = s.saver == 1 ? 8 : 0;
             }
-            if (s.popup && level < 35) level = 35;
-            if (!s.popup && !s.updating && cfg.dim_s && now - activity >= cfg.dim_s * 1000u && level > 8)
+            if (s.popup && s.alarm == (0x10000u | PSU_FAULT_AC_LOST) && !s.ac_ok) level = 8;
+            else if (s.popup && level < 35) level = 35;
+            if (!s.popup && !s.maintenance && cfg.dim_s && now - activity >= cfg.dim_s * 1000u && level > 8)
                 level = 8;
             ui_submit(&s, level);
         }

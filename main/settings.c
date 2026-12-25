@@ -29,7 +29,7 @@ static void set_defaults(app_settings_t *c)
     memset(c, 0, sizeof(*c));
     c->magic = SETTINGS_MAGIC;
     c->version = SETTINGS_VERSION;
-    c->wifi_enabled = false; /* first boot: AP only */
+    c->wifi_enabled = true; /* Auto mode starts AP only until a router is configured. */
     c->sta_ssid[0] = '\0';
     c->sta_pass[0] = '\0';
     c->ap_enabled = true;
@@ -68,6 +68,7 @@ void settings_init(void)
         settings_save();
     } else if (s_cfg.version < SETTINGS_VERSION) {
         // Preserve any password already configured by the owner.
+        s_cfg.keep_ap = false;
         s_cfg.version = SETTINGS_VERSION;
         settings_save();
         ESP_LOGI(TAG, "settings migrated to v%u", SETTINGS_VERSION);
@@ -124,13 +125,39 @@ const cooling_t *cooling_get(void) { return &cooling; }
 
 bool cooling_valid(const cooling_t *c)
 {
-    if (c->version != 1 || c->mode > COOL_CURVE || c->source > 3 || !c->fixed || c->fixed > 100)
+    if (c->version != COOL_VERSION || c->mode > COOL_CURVE || c->source > 3 || !c->fixed || c->fixed > 100)
         return false;
     for (int i = 0; i < COOL_POINTS; i++) {
         if (c->temp[i] > 100 || !c->speed[i] || c->speed[i] > 100) return false;
-        if (i && (c->temp[i] <= c->temp[i - 1] || c->speed[i] < c->speed[i - 1])) return false;
+        if (i && c->temp[i] <= c->temp[i - 1]) return false;
     }
     return true;
+}
+
+// Keep all five original setpoints, inserting points along the old segments.
+static bool expand_curve(void)
+{
+    // In v1 the speed array immediately followed the five temperatures.
+    memmove(cooling.speed, (const uint8_t *)&cooling + offsetof(cooling_t, temp) + 5, 5);
+    cooling.version = COOL_VERSION;
+    for (int n = 5; n < COOL_POINTS; ++n) {
+        int k = 0, gap = 1;
+        for (int i = 1; i < n; ++i) {
+            int span = cooling.temp[i] - cooling.temp[i - 1];
+            if (span <= 0) return false;
+            if (span > gap) { gap = span; k = i; }
+        }
+        // Consecutive integer temperatures leave room only beyond the endpoints.
+        if (!k && cooling.temp[n-1] < 100) k = n;
+        int t = !k ? cooling.temp[0] - 1 : k == n ? cooling.temp[n-1] + 1 : cooling.temp[k-1] + gap / 2;
+        int v = !k ? cooling.speed[0] : k == n ? cooling.speed[n-1] :
+            (cooling.speed[k-1] * (gap - gap/2) + cooling.speed[k] * (gap/2) + gap/2) / gap;
+        memmove(cooling.temp+k+1, cooling.temp+k, n-k);
+        memmove(cooling.speed+k+1, cooling.speed+k, n-k);
+        cooling.temp[k] = t;
+        cooling.speed[k] = v;
+    }
+    return cooling_valid(&cooling);
 }
 
 static void cooling_load(void)
@@ -141,9 +168,11 @@ static void cooling_load(void)
         esp_err_t result = nvs_get_blob(h, "cooling", &cooling, &size);
         nvs_close(h);
         if (result == ESP_OK && size == sizeof cooling && cooling_valid(&cooling)) return;
+        if (result == ESP_OK && size == 14 && cooling.version == 1 && expand_curve()) return;
     }
-    cooling = (cooling_t){.version = 1, .fixed = 60, .temp = {30, 40, 50, 60, 70},
-                          .speed = {35, 45, 60, 80, 100}};
+    cooling = (cooling_t){.version = COOL_VERSION, .fixed = 60,
+                          .temp = {20, 30, 35, 40, 50, 55, 60, 70, 85},
+                          .speed = {35, 35, 40, 45, 60, 70, 80, 100, 100}};
 }
 
 bool cooling_save(const cooling_t *c)
@@ -228,7 +257,7 @@ bool radio_power_valid(int dbm)
 bool deck_valid(const deck_settings_t *v)
 {
     return v->boot_mode <= POWER_RESTORE && v->fast_boot <= 1 && v->ac_recover <= 1 &&
-           v->ac_delay >= 3 && v->ac_delay <= 60 && v->radio_tag == RADIO_TAG &&
+           v->ac_delay <= 60 && v->radio_tag == RADIO_TAG &&
            radio_power_valid(v->tx_dbm) && v->standby_eco <= 1 &&
            v->max_minutes <= 10080 && v->saver_mode <= 2 &&
            (v->saver_s == 0 || (v->saver_s >= 10 && v->saver_s <= 3600)) &&

@@ -1,9 +1,17 @@
 #include "startup.h"
 #include "psu_ctrl.h"
 
-// Only the main task owns the outputs during Loading. A reset gesture always has priority.
+// Only the main task owns the outputs during Loading. Faults preempt all boot gestures.
 boot_phase_t startup_step(startup_t *b, uint32_t now, bool pressed, bool test)
 {
+    // Never let an interrupted hold reach BOOT_SAVED, even during the release debounce.
+    if (psu_ctrl_fault() || (!psu_ctrl_ac_ok() && (pressed || b->key || b->reset))) {
+        b->cancelled = true;
+        b->reset = b->key = b->releasing = false;
+        b->progress = 0;
+        psu_ctrl_request_off();
+        return BOOT_DONE;
+    }
     if (pressed || b->reset) {
         if (!b->key) {
             b->key = b->cancelled = true;

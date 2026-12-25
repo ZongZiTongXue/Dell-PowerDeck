@@ -78,7 +78,11 @@ int main(void)
     settings_init();
     assert(power_memory_read() == MEMORY_ON);
     assert(cooling_get()->mode == COOL_AUTO);
+    uint8_t legacy[] = {1, COOL_AUTO, 2, 60, 30, 40, 50, 60, 70, 35, 45, 60, 80, 100};
+    nvs_set_blob(1, "cooling", legacy, sizeof legacy);
+    settings_init();
     cooling_t curve = *cooling_get();
+    assert(curve.version == COOL_VERSION && curve.source == 2 && curve.temp[4] == 50 && curve.speed[8] == 100);
     curve.mode = COOL_CURVE;
     assert(cooling_save(&curve));
     settings_init();
@@ -86,7 +90,12 @@ int main(void)
     curve.temp[2] = curve.temp[1];
     assert(!cooling_save(&curve));
     curve = *cooling_get();
+    curve.speed[2] = curve.speed[4] = 100;
     curve.speed[3] = 1;
+    assert(cooling_save(&curve));
+    settings_init();
+    assert(cooling_get()->speed[3] == 1);
+    curve.speed[3] = 0;
     assert(!cooling_save(&curve));
     curve = *cooling_get();
     curve.fixed = 101;
@@ -96,7 +105,7 @@ int main(void)
     assert(cooling_get()->mode == COOL_AUTO);
     assert(deck_get().profile == PROFILE_AUTO && !deck_get().self_test);
     assert(!strcmp(settings_get()->ap_ssid, "Dell-PowerDeck"));
-    assert(settings_get()->ap_enabled && !settings_get()->wifi_enabled);
+    assert(settings_get()->ap_enabled && settings_get()->wifi_enabled && !settings_get()->keep_ap);
     assert(deck_get().tx_dbm == 20 && deck_get().standby_eco);
     deck_settings_t radio = deck_get();
     radio.style = STYLE_METER;
@@ -110,7 +119,7 @@ int main(void)
     radio.tx_dbm = 14;
     radio.standby_eco = 0;
     assert(deck_save(&radio));
-    settings_get()->ap_enabled = false;
+    settings_get()->ap_enabled = settings_get()->wifi_enabled = false;
     assert(settings_save());
     settings_init();
     assert(!settings_get()->ap_enabled && !settings_get()->wifi_enabled);
@@ -145,6 +154,7 @@ int main(void)
     nvs_set_blob(1, "cal", &cal, sizeof cal);
     settings_init();
     assert(deck_get().profile == PROFILE_D495 && !deck_get().self_test);
+    old.version = SETTINGS_VERSION;
     assert(!memcmp(&old, settings_get(), sizeof old) && !memcmp(&cal, settings_get_cal(), sizeof cal));
     deck_settings_t d = deck_get();
     assert(d.version == 2 && d.double_click == KEY_PREV && d.triple_click == KEY_STYLE && d.suffix_len == 4);
@@ -154,12 +164,12 @@ int main(void)
     assert(deck_get().boot_mode == POWER_START && deck_get().ac_delay == 5);
     d.boot_mode = POWER_RESTORE;
     d.fast_boot = d.ac_recover = 1;
-    d.ac_delay = 2;
+    d.ac_delay = 61;
     assert(!deck_save(&d));
-    d.ac_delay = 9;
+    d.ac_delay = 0;
     assert(deck_save(&d));
     settings_init();
-    assert(deck_get().boot_mode == POWER_RESTORE && deck_get().ac_recover && deck_get().fast_boot);
+    assert(deck_get().boot_mode == POWER_RESTORE && deck_get().ac_recover && deck_get().fast_boot && !deck_get().ac_delay);
     mem[2].buf[36] = 0xff;
     settings_init();
     assert(deck_get().boot_mode == POWER_STANDBY && !deck_get().ac_recover);

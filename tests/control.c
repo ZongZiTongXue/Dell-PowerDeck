@@ -86,6 +86,8 @@ bool power_memory_save(uint8_t state) {
     record = state;
     return true;
 }
+static int input_ack_count;
+bool pmbus_ack_input_loss(const pmbus_data_t *sample) { ++input_ack_count; return true; }
 #include "psu_ctrl.c"
 #include "startup.c"
 static bool clock_ready;
@@ -109,7 +111,7 @@ bool settings_lock(void)
 void settings_unlock(void)
 {
 }
-static cooling_t cool = {.fixed = 60, .temp = {30, 40, 50, 60, 70}, .speed = {35, 45, 60, 80, 100}};
+static cooling_t cool = {.fixed = 60, .temp = {20, 30, 35, 40, 50, 55, 60, 70, 85}, .speed = {35, 35, 40, 45, 60, 70, 80, 100, 100}};
 const cooling_t *cooling_get(void) { return &cool; }
 static int writes, command;
 static bool fail_fan;
@@ -120,6 +122,7 @@ esp_err_t pmbus_write_fan_percent(uint8_t percent)
     command = percent;
     return ESP_OK;
 }
+esp_err_t pmbus_write_standby_fan(uint8_t percent) { return pmbus_write_fan_percent(percent); }
 static struct tm date;
 #define time(p) ((time_t)ms + 1704067200)
 #define localtime_r(t, out) (*(out) = date)
@@ -205,7 +208,13 @@ int main(void)
     off();
     psu_finish_startup();
     assert(psu_output_seconds() == UINT32_MAX);
-    assert(psu_maintenance_begin());
+    assert(!psu_maintenance_begin(MAINT_NONE));
+    assert(psu_maintenance_begin(MAINT_REBOOT));
+    assert(!psu_maintenance_begin(MAINT_OTA) && psu_maintenance() == MAINT_REBOOT);
+    assert(!psu_ctrl_request_on());
+    psu_maintenance_end();
+    assert(psu_maintenance() == MAINT_NONE);
+    assert(psu_maintenance_begin(MAINT_OTA) && psu_maintenance() == MAINT_OTA);
     assert(!psu_ctrl_request_on());
     psu_ctrl_post_on();
     advance(50);
@@ -220,7 +229,7 @@ int main(void)
     psu_ctrl_post_on();
     advance(10);
     assert(psu_ctrl_state() == PSU_STATE_STARTING);
-    assert(!psu_maintenance_begin());
+    assert(!psu_maintenance_begin(MAINT_REBOOT) && !psu_maintenance_begin(MAINT_OTA));
     gpio[7] = 1;
     advance(0);
     advance(99);
@@ -421,6 +430,27 @@ int main(void)
     record = MEMORY_ON;
     assert(psu_boot_plan(true, POWER_RESTORE) && record == MEMORY_OFF);
     psu_finish_startup();
+    // USB only, interrupted reset and a fault arriving during release must all consume the hold.
+    psu_boot_plan(true, POWER_STANDBY);
+    for (int fast_boot = 0; fast_boot <= 1; fast_boot++) {
+        startup_t usb = {.start = ms, .fast = fast_boot};
+        gpio[0] = 0;
+        assert(startup_step(&usb, ms + 120, true, false) == BOOT_DONE && usb.cancelled && !usb.reset);
+        gpio[0] = 1;
+        startup_t hold = {.start = ms, .fast = fast_boot};
+        assert(startup_step(&hold, ms, true, false) == BOOT_RESET);
+        assert(startup_step(&hold, ms + 5000, true, false) == BOOT_RELEASE);
+        assert(startup_step(&hold, ms + 5001, false, false) == BOOT_RELEASE);
+        gpio[0] = 0;
+        assert(startup_step(&hold, ms + 5300, false, false) == BOOT_DONE && !hold.reset);
+        gpio[0] = 1;
+        off();
+    }
+    psu_inhibit_start();
+    startup_t locked = {.start = ms};
+    assert(startup_step(&locked, ms, true, false) == BOOT_DONE && locked.cancelled && !locked.reset);
+    psu_ctrl_clear_fault();
+    psu_finish_startup();
     startup_t fast = {.start = ms, .fast = true};
     assert(startup_step(&fast, ms+499, false, false) == BOOT_LOADING);
     assert(startup_step(&fast, ms+500, false, false) == BOOT_DONE);
@@ -431,6 +461,18 @@ int main(void)
     pm.online = pm.status_valid = true;
     pm.status_word = 0x0842;
     pm.sampled_ms = ms;
+    assert(psu_standby_io_begin());
+    assert(!psu_ctrl_request_on() && !psu_maintenance_begin(MAINT_OTA));
+    psu_standby_io_end();
+    assert(sched_fan_standby(30) == ESP_OK && command == 30);
+    fan_tick(ms, &pm, false, -1);
+    assert(fan.standby && fan.sent == 30);
+    cooling_t valley = cool;
+    valley.source = 1;
+    valley.speed[3] = valley.speed[5] = 100;
+    valley.speed[4] = 20;
+    pm.val[TEMP1] = 45;
+    assert(curve_percent(&valley, &pm) == 60);
     assert(psu_auto_ready(&pm));
     gpio[5] = 0;
     assert(!psu_auto_ready(&pm));
@@ -462,15 +504,15 @@ int main(void)
         off();
         gpio[0] = 1;
         advance(0); advance(100);
-        pm.sampled_ms = ms;
+        pm.started_ms = pm.sampled_ms = ms;
         psu_supervise(&pm, false);
         assert(psu_recovery_seconds() == 5);
         advance(2000);
         psu_supervise(&pm, false);
-        assert(psu_recovery_seconds() == 0); // stale data
+        assert(psu_recovery_seconds() == 3 && strstr(psu_recovery_wait(), "PMBus"));
         pm.sampled_ms = ms;
         psu_supervise(&pm, false);
-        advance(4999);
+        advance(2999);
         pm.sampled_ms = ms;
         psu_supervise(&pm, false);
         assert(psu_recovery_seconds() == 1);
@@ -532,6 +574,33 @@ int main(void)
     advance(100); pm.sampled_ms = ms;
     psu_supervise(&pm, false);
     assert(psu_ctrl_state() == PSU_STATE_OFF && record == MEMORY_OFF);
+    policy.ac_delay = 0;
+    assert(psu_ctrl_request_on());
+    gpio[7] = 1; advance(0); advance(100);
+    gpio[0] = gpio[7] = 0; advance(0); advance(100);
+    gpio[0] = 1; advance(0); advance(100);
+    pm.sampled_ms = ms;
+    psu_supervise(&pm, false); off();
+    assert(strstr(psu_recovery_wait(), "PMBus"));
+    pm.started_ms = ms;
+    pm.status_word = 0x284a;
+    psu_supervise(&pm, false); off();
+    assert(strstr(psu_recovery_wait(), "输入"));
+    advance(1000); pm.started_ms = pm.sampled_ms = ms;
+    psu_supervise(&pm, false); off();
+    assert(input_ack_count == 1 && strstr(psu_recovery_wait(), "复核"));
+    pm.status_word = 0x0842;
+    psu_supervise(&pm, false); off();
+    advance(100); pm.started_ms = pm.sampled_ms = ms;
+    psu_supervise(&pm, false); off();
+    assert(input_ack_count == 1 && strstr(psu_recovery_wait(), "输入"));
+    pm.raw_mask |= 1u << VIN; pm.raw[VIN] = 230;
+    pm.status[ST_INPUT] = pm.status[ST_VOUT] = pm.status[ST_TEMP] = 0;
+    gpio[5] = 0; psu_supervise(&pm, false); off();
+    assert(strstr(psu_recovery_wait(), "PS_INT"));
+    gpio[5] = 1; psu_supervise(&pm, false);
+    assert(psu_ctrl_state() == PSU_STATE_STARTING);
+    psu_ctrl_request_off();
     fail_record = true;
     assert(!psu_ctrl_request_on() && psu_ctrl_fault() == PSU_FAULT_STORAGE);
     off();
