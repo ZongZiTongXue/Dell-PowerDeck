@@ -13,6 +13,7 @@ void event_text(const event_t *e, char title[32], char detail[96])
         "倒计时关机", "达到输出时限", "交流恢复", "恢复超时", "风扇指令失败", "已取消恢复", "上电启动"};
     static const char *const names[] = {"输入电流", "输入功率", "输出电流", "输出功率", "平均温度", "T1", "T2", "T3"};
     unsigned m = e->metric & 7;
+    bool chip = (e->metric & EVENT_CHIP_TEMP) != 0;
     snprintf(title, 32, "%s", e->kind < sizeof titles / sizeof *titles ? titles[e->kind] : "未知事件");
     detail[0] = 0;
     if (e->kind == EV_CONDITION || e->kind == EV_FAN) {
@@ -24,8 +25,9 @@ void event_text(const event_t *e, char title[32], char detail[96])
             if (end[-1] == '.') --end;
             *end = 0;
         }
-        snprintf(detail, 96, "%s%s%s%s", names[m], e->metric & 8 ? "<=" : ">=", threshold,
-                 m >= 4 ? "℃" : m & 1 ? "W" : "A");
+        snprintf(detail, 96, "%s%s%s%s", chip ? "芯片温度" : names[m],
+                 e->metric & EVENT_LE ? "<=" : ">=", threshold,
+                 chip || m >= 4 ? "℃" : m & 1 ? "W" : "A");
     } else if (e->kind == EV_TIMER_OFF || e->kind == EV_TIMER_ON)
         snprintf(detail, 96, "定时任务 #%lu", (unsigned long)e->id);
     else if (e->kind == EV_LIMIT) snprintf(detail, 96, "连续输出 %u 分钟", e->duration);

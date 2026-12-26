@@ -141,7 +141,25 @@ with sync_playwright() as pw:
     page.locator('#nextPreview').click();page.locator('#styles label').nth(2).click()
     page.wait_for_function('cfg.style===2');assert config['style']==2 and config['page']==7 and config['start_page']==0
     page.locator('nav [data-go=settings]').click();page.locator('#network button:not([type=button])').click();page.wait_for_function('!document.querySelector("#network button").disabled');assert not any('sta_pass' in data or 'ap_pass' in data for name,data in calls if name=='settings')
-    page.locator('[name=extended]').check();page.locator('#advanced button').click();page.wait_for_function('cfg.extended===1');assert config['extended']==1
+    state.update(rating=None,load=None,max_pout=495,rating_source='conflict')
+    page.wait_for_function("d.rating_source==='conflict'")
+    assert '不符' in page.locator('#rating').text_content() and '铭牌' in page.locator('#ratingNow').text_content()
+    assert page.locator('[data-value=load]').text_content()=='—'
+    page.locator('#ratingOptions button[value="750"]').click()
+    assert page.locator('#ratedWatts').input_value()=='750' and not config['rated_w']
+    page.locator('[name=extended]').check();page.locator('#advanced button.primary').click()
+    page.wait_for_function('cfg.extended===1 && cfg.rated_w===750');assert config['extended']==1 and config['rated_w']==750
+    state.update(rating=750,load=50,rating_source='manual')
+    page.wait_for_function("d.rating===750")
+    assert page.locator('#rating').text_content()=='额定 750 W'
+    page.locator('#ratedWatts').fill('1600')
+    assert not page.locator('#ratingOptions [aria-pressed=true]').count()
+    page.locator('#advanced button.primary').click();page.wait_for_function('cfg.rated_w===1600')
+    page.locator('#ratingOptions button[value="0"]').click()
+    page.locator('#advanced button.primary').click();page.wait_for_function('cfg.rated_w===0')
+    state.update(rating=1100,load=50,max_pout=1100,rating_source='pmbus')
+    page.wait_for_function("d.rating===1100")
+    assert page.locator('#rating').text_content()=='电源上报 1100 W'
     state.update(state='FAULT',ac_ok=False,alarm_code=65539,alarm='AC 输入异常',alarm_id='E003',alarm_hint='请检查交流供电')
     page.wait_for_selector('#modal[open]',timeout=1800)
     assert 'E003' in page.locator('#modalTitle').text_content() and page.locator('#power').is_disabled()

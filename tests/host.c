@@ -210,7 +210,36 @@ static void tests(void)
     assert(d.load == 0);
     d.mfr_model[0] = 0;
     telemetry_derive(&d, &old, 0);
-    assert(isnan(d.load));
+    assert(isnan(d.load) && isnan(d.rating) && d.rating_source == RATING_UNKNOWN);
+    strcpy(d.mfr_model, " Dell d750e-s1 ");
+    d.val[POUT] = 375;
+    telemetry_derive(&d, &old, 0);
+    assert(d.rating == 750 && d.load == 50 && d.rating_source == RATING_MODEL);
+    d.val[MAX_POUT] = 495;
+    telemetry_derive(&d, &old, 0);
+    assert(d.rating_source == RATING_CONFLICT && isnan(d.rating) && isnan(d.load));
+    telemetry_derive(&d, &old, 1500);
+    assert(d.rating_source == RATING_MANUAL && d.rating == 1500 && d.load == 25);
+    strcpy(d.mfr_model, "D1100E-S0");
+    d.val[MAX_POUT] = NAN;
+    d.val[POUT] = 550;
+    telemetry_derive(&d, &old, 0);
+    assert(d.rating_source == RATING_MODEL && d.rating == 1100 && d.load == 50);
+    strcpy(d.mfr_model, "SN-D750E-S1-ABC");
+    d.val[MAX_POUT] = 10001;
+    telemetry_derive(&d, &old, 0);
+    assert(d.rating_source == RATING_UNKNOWN && isnan(d.load));
+    d.val[MAX_POUT] = 1100;
+    telemetry_derive(&d, &old, 0);
+    assert(d.rating_source == RATING_PMBUS && d.rating == 1100 && d.load == 50);
+    char title[32], detail[96];
+    event_t chip = {.kind = EV_CONDITION, .metric = EVENT_CHIP_TEMP | EVENT_LE, .threshold = 50};
+    event_text(&chip, title, detail);
+    assert(!strcmp(detail, "芯片温度<=50℃"));
+    chip.metric = 11; // Persisted output power <= record.
+    event_text(&chip, title, detail);
+    assert(!strcmp(detail, "输出功率<=50W"));
+    puts("PASS automatic, manual, conflicting and missing PSU ratings");
     puts("PASS button, wrap, voltage, missing samples, status and energy");
 }
 

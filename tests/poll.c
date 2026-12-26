@@ -133,7 +133,12 @@ static int i2c_master_transmit_receive(void *dev, const uint8_t *cmd, int cmdlen
     case 0x9a:
         if (cycle == 4) return 1;
         data[0] = 8;
-        if (n > 1) memcpy(data + 1, "D495E S1", 8);
+        if (n > 1) memcpy(data + 1, cycle >= 8 ? "TEST PSU" : "D495E S1", 8);
+        break;
+    case 0xa7:
+        assert(cfg.extended && n == 2);
+        data[0] = ready ? 0x26 : 0xff; // LINEAR11 550 * 2 = 1100 W after PWR_OK
+        data[1] = ready ? 0x0a : 0xff;
         break;
     case 0x20:
         assert(n == 1);
@@ -194,11 +199,23 @@ static void ulTaskNotifyTake(int clear, int ticks)
         assert(d.raw[VOUT] == 0 && d.vout_mode == 255 && !d.vout_estimated && d.val[VOUT] == 0 &&
                d.output_sense == 0);
     } else if (cycle == 7) {
-        assert(d.rating == 495 && d.load > 25 && d.load < 26);
+        assert(!reads[0xa7] && isnan(d.rating) && isnan(d.load));
         assert(d.raw[VOUT] == 6284 && d.vout_mode == 255 && fabsf(d.val[VOUT] - 12.227f) < .0001f &&
                !d.vout_estimated);
         cfg.profile = PROFILE_RAW;
+        cfg.extended = true;
+        ready = false;
+    } else if (cycle == 8) {
+        assert(reads[0xa7] == 1 && d.raw[MAX_POUT] == 0xffff && isnan(d.val[MAX_POUT]) && isnan(d.load));
+        ready = true;
+    } else if (cycle == 9) {
+        assert(reads[0xa7] == 1 && d.rating == 1100 && d.rating_source == RATING_PMBUS);
+        assert(fabsf(d.load - 12400.0f / 1100) < .001f);
+    } else if (cycle == 10) {
+        assert(!reads[0xa7] && d.rating == 1100);
+        cfg.extended = false;
     } else {
+        assert(!reads[0xa7] && isnan(d.rating));
         assert(d.online && isnan(d.val[VOUT]) && d.raw[VOUT] == 6276);
         now += 2501;
         pmbus_snapshot(&d);

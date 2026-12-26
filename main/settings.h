@@ -13,6 +13,7 @@ enum { PREPEAT_ONCE = 0, PREPEAT_DAILY = 1, PREPEAT_WEEKLY = 2 };
 /* condition domain / quantity / compare */
 enum { CDOM_INPUT = 0, CDOM_OUTPUT = 1, CDOM_THERMAL = 2 };
 enum { CQUANT_CURRENT = 0, CQUANT_POWER = 1 };
+enum { CTHERM_MEAN, CTHERM_T1, CTHERM_T2, CTHERM_T3, CTHERM_CHIP };
 enum { CCMP_GE = 0, CCMP_LE = 1 };
 enum { CACTION_SHUTDOWN = 0, CACTION_FAN = 1 };
 

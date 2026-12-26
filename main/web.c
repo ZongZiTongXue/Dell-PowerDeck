@@ -336,6 +336,10 @@ static esp_err_t api_status(httpd_req_t *req)
     add_sample(r, "loss", d.loss);
     add_sample(r, "load", d.load);
     add_sample(r, "rating", d.rating);
+    static const char *const rating_sources[] = {
+        [RATING_UNKNOWN] = "unknown", [RATING_MANUAL] = "manual", [RATING_PMBUS] = "pmbus",
+        [RATING_MODEL] = "model", [RATING_CONFLICT] = "conflict"};
+    cJSON_AddStringToObject(r, "rating_source", rating_sources[d.rating_source]);
     cJSON_AddBoolToObject(r, "vout_ratio", d.vout_ratio);
     add_sample(r, "peak", d.peak);
     add_sample(r, "energy", d.energy_wh);
@@ -896,13 +900,14 @@ static esp_err_t api_cond_add(httpd_req_t *req)
     double threshold = jnum(j, "threshold", NAN);
     bool valid_source = (domain == CDOM_INPUT || domain == CDOM_OUTPUT)
                             ? (quantity >= 0 && quantity <= 1)
-                            : (domain == CDOM_THERMAL && quantity >= 0 && quantity <= 3);
+                            : (domain == CDOM_THERMAL && quantity >= CTHERM_MEAN && quantity <= CTHERM_CHIP);
     if (!valid_source || cmp < 0 || cmp > 1 || action < CACTION_SHUTDOWN || action > CACTION_FAN ||
         !isfinite(unit) || unit < 0 || unit > HOLD_HOURS || floor(unit) != unit ||
         !isfinite(duration) || duration < 0 || duration > (unit == HOLD_HOURS ? 1000 : 60000) ||
         floor(duration) != duration ||
         (action == CACTION_FAN && (fan_percent < 0 || fan_percent > 100)) || !isfinite(threshold) ||
-        threshold < 0 || threshold > 100000) {
+        (domain == CDOM_THERMAL && quantity == CTHERM_CHIP ? (threshold < -10 || threshold > 80)
+                                                          : (threshold < 0 || threshold > 100000))) {
         settings_unlock();
         cJSON_Delete(j);
         return send_err(req, "invalid condition");

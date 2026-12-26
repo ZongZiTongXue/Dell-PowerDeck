@@ -45,18 +45,23 @@ float linear11(uint16_t raw)
     return ldexpf((float)(m < 1024 ? m : m - 2048), vout_exp(raw >> 11));
 }
 
-int voltage_profile(int setting, const char *model)
+// MFR_MODEL may contain spaces, padding, mixed case and different separators.
+static void normalize_model(const char *model, char id[33])
 {
-    if (setting != PROFILE_AUTO) return setting;
-    // MFR_MODEL may contain spaces, padding, mixed case and different separators.
-    char id[33];
     unsigned n = 0;
-    while (*model && n < sizeof(id) - 1) {
+    while (*model && n < 32) {
         char ch = *model++;
         if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
         if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) id[n++] = ch;
     }
     id[n] = 0;
+}
+
+int voltage_profile(int setting, const char *model)
+{
+    if (setting != PROFILE_AUTO) return setting;
+    char id[33];
+    normalize_model(model, id);
     return strstr(id, "D495ES1") ? PROFILE_D495 : PROFILE_RAW;
 }
 
@@ -145,14 +150,50 @@ const char *voltage_note(const pmbus_data_t *d)
     return "未选解码";
 }
 
+// Only infer a reference from a complete model like D750E-S1, never a serial or a voltage setting.
+static unsigned model_watts(const char *model)
+{
+    char id[33];
+    normalize_model(model, id);
+    const char *p = !strncmp(id, "DELL", 4) ? id + 4 : id;
+    if (!*p || !strchr("DLNFH", *p)) return 0;
+    ++p;
+    size_t n = strlen(p);
+    if ((n != 6 && n != 7) || p[n - 3] != 'E' || p[n - 2] != 'S' ||
+        p[n - 1] < '0' || p[n - 1] > '9') return 0;
+    if (n == 6 && !strncmp(p, "495", 3)) return 495;
+    if (n == 6 && !strncmp(p, "750", 3)) return 750;
+    if (n == 7 && !strncmp(p, "1100", 4)) return 1100;
+    return 0;
+}
+
+static void resolve_rating(pmbus_data_t *d, uint16_t manual)
+{
+    const float reported = d->val[MAX_POUT];
+    const unsigned model = model_watts(d->mfr_model);
+    d->rating = NAN;
+    d->rating_source = RATING_UNKNOWN;
+    if (manual && manual <= 10000) {
+        d->rating = manual;
+        d->rating_source = RATING_MANUAL;
+    } else if (reported >= 1 && reported <= 10000) {
+        // Allow small rounding differences. A derated limit need not match the nameplate.
+        if (model && fabsf(reported - model) > model * 0.01f) {
+            d->rating_source = RATING_CONFLICT;
+            return;
+        }
+        d->rating = reported;
+        d->rating_source = RATING_PMBUS;
+    } else if (model) {
+        d->rating = model;
+        d->rating_source = RATING_MODEL;
+    }
+}
+
 void telemetry_derive(pmbus_data_t *d, const pmbus_data_t *prev, uint16_t rated_w)
 {
     float in = d->val[PIN_W], out = d->val[POUT];
-    bool d495 = voltage_profile(PROFILE_AUTO, d->mfr_model) == PROFILE_D495;
-    float rating = rated_w ? (float)rated_w : d->val[MAX_POUT];
-    if (!rated_w && d495 && !(rating >= 490 && rating <= 500)) rating = 495;
-    if (!(rating > 0 && rating <= 10000)) rating = NAN;
-    d->rating = rating;
+    resolve_rating(d, rated_w);
     d->load = NAN;
     d->energy_wh = prev->energy_wh;
     d->energy_ah = prev->energy_ah;
@@ -166,7 +207,7 @@ void telemetry_derive(pmbus_data_t *d, const pmbus_data_t *prev, uint16_t rated_
             d->efficiency = 100 * out / in;
             d->loss = in - out;
         }
-        if (rating > 0) d->load = out == 0 ? 0 : out * 100 / rating;
+        if (d->rating > 0) d->load = out * 100 / d->rating;
         d->peak = fmaxf(d->peak, out);
         if (prev->val[POUT] >= 0 && dt <= 2500 && prev->online)
             d->energy_wh += (prev->val[POUT] + out) * (double)dt / 7200000.0;

@@ -260,6 +260,10 @@ static bool sample_word(pmbus_data_t *d, int index, uint8_t reg, float offset)
     // Keep the unsupported-register sentinel in diagnostics, never use it as a cold sensor.
     if (((index >= TEMP1 && index <= TEMP3) || index == FAN1) && w == 0xffff) return false;
     if (index != VOUT) d->val[index] = linear11(w) - offset;
+    if (index == MAX_POUT && !(d->val[index] >= 1 && d->val[index] <= 10000)) {
+        d->val[index] = NAN;
+        return false;
+    }
     return true;
 }
 
@@ -385,7 +389,11 @@ static void poll_task(void *arg)
                            (!prev.mfr_model[0] && (uint32_t)(start / 1000) - last_id >=
                             (psu_recovery_seconds() >= 0 && psu_ctrl_ac_ok() ? 2500u : 60000u));
             identity(&d, &prev, refresh, cfg.extended);
-            if (cfg.extended && !refresh && running && !was_running) d.fan_config = byte_or_missing(0x3A);
+            if (cfg.extended && !refresh && running && !was_running) {
+                d.fan_config = byte_or_missing(0x3A);
+                // Some supplies do not report the limit until PWR_OK. Retry once per start.
+                if (!isfinite(d.val[MAX_POUT])) sample_word(&d, MAX_POUT, 0xA7, 0);
+            }
             was_running = running;
             if (refresh) last_id = (uint32_t)(start / 1000);
             had_ext = cfg.extended;
@@ -406,11 +414,7 @@ static void poll_task(void *arg)
                      d.vout_retries, (double)d.val[VOUT], voltage_note(&d));
         d.sampled_ms = (uint32_t)(esp_timer_get_time() / 1000);
         if (d.online) d.last_update_ms = d.sampled_ms;
-        // Use the explicit D495 selection when no usable MFR_POUT_MAX is available.
-        uint16_t rated_w = cfg.rated_w;
-        if (!rated_w && cfg.profile == PROFILE_D495 && !(d.val[MAX_POUT] > 0 && d.val[MAX_POUT] <= 10000))
-            rated_w = 495;
-        telemetry_derive(&d, &prev, rated_w);
+        telemetry_derive(&d, &prev, cfg.rated_w);
         trend_add(d.sampled_ms, d.val[PIN_W], d.val[POUT]);
         taskENTER_CRITICAL(&s_mux);
         s_last = d;

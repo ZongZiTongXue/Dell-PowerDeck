@@ -35,7 +35,9 @@ enum {
     CHANNEL_COUNT
 };
 enum { ST_BYTE, ST_VOUT, ST_IOUT, ST_INPUT, ST_TEMP, ST_CML, ST_OTHER, ST_MFR, ST_FANS, ST_COUNT };
+typedef enum { RATING_UNKNOWN, RATING_MANUAL, RATING_PMBUS, RATING_MODEL, RATING_CONFLICT } rating_source_t;
 typedef struct {
+    rating_source_t rating_source;
     bool online, status_valid, vout_estimated, vout_ratio;
     uint8_t address, profile, vout_retries;
     uint32_t last_update_ms, started_ms, sampled_ms, failed, polls;

@@ -1,5 +1,6 @@
 #include "sched.h"
 #include "events.h"
+#include "system_info.h"
 
 #include <string.h>
 #include <math.h>
@@ -255,13 +256,15 @@ static bool fire_period_task(period_task_t *tk)
     return false;
 }
 
-static float condition_value(const cond_task_t *ct, const pmbus_data_t *pm)
+static float condition_value(const cond_task_t *ct, const pmbus_data_t *pm, float chip_temp)
 {
     if (ct->domain == CDOM_INPUT) return pm->val[ct->quantity == CQUANT_CURRENT ? IIN : PIN_W];
     if (ct->domain == CDOM_OUTPUT) return pm->val[ct->quantity == CQUANT_CURRENT ? IOUT : POUT];
-    if (ct->quantity == 1) return pm->val[TEMP1];
-    if (ct->quantity == 2) return pm->val[TEMP2];
-    if (ct->quantity == 3) return pm->val[TEMP3];
+    if (ct->domain != CDOM_THERMAL) return NAN;
+    if (ct->quantity == CTHERM_CHIP) return chip_temp;
+    if (ct->quantity >= CTHERM_T1 && ct->quantity <= CTHERM_T3)
+        return pm->val[TEMP1 + ct->quantity - CTHERM_T1];
+    if (ct->quantity != CTHERM_MEAN) return NAN;
     float sum = 0;
     int count = 0;
     for (int i = TEMP1; i <= TEMP3; i++) {
@@ -311,6 +314,7 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
     localtime_r(&t, &tm_now);
     bool time_valid = wifi_mgr_clock_ready() && (tm_now.tm_year + 1900) >= 2024;
     uint32_t min_key = (uint32_t)(t / 60);
+    const float chip_temp = psu_on ? system_info_get().chip_temp : NAN;
 
     if (!settings_lock()) return;
     if (atomic_exchange(&s_tasks_changed, false)) {
@@ -334,7 +338,7 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
                 s_cond_fired[i] = false;
                 continue;
             }
-            float v = condition_value(ct, pm);
+            float v = condition_value(ct, pm, chip_temp);
             bool met =
                 isfinite(v) && ((ct->compare == CCMP_GE) ? (v >= ct->threshold) : (v <= ct->threshold));
             if (!met) {
@@ -353,10 +357,12 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
                 consider(&next, STOP_CONDITION, (required - held + 999u) / 1000u);
             if (held >= required) {
                 if (!s_cond_fired[i]) {
+                    unsigned metric = ct->domain == CDOM_THERMAL && ct->quantity == CTHERM_CHIP
+                                          ? EVENT_CHIP_TEMP : 2 * ct->domain + ct->quantity;
                     events_add((event_t){.kind = ct->action == CACTION_FAN ? EV_FAN : EV_CONDITION,
                         .id = ct->id, .threshold = ct->threshold, .measured = v, .duration = ct->duration,
                         .unit = ct->duration_unit, .fan = ct->fan_percent,
-                        .metric = 2 * ct->domain + ct->quantity + 8 * ct->compare});
+                        .metric = metric | (ct->compare == CCMP_LE ? EVENT_LE : 0)});
                     s_cond_fired[i] = true;
                 }
                 if (ct->action == CACTION_FAN) {

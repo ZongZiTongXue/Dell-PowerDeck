@@ -515,6 +515,7 @@ static void run_controller(deck_settings_t cfg)
         if (cfg.cycle_s && !s.event.kind && !s.wifi_notice && !s.saver && !s.popup && !s_button.down && !s_button.clicks &&
             now - since >= cfg.cycle_s * 1000u)
             select_page(&s, screen_step(&s, 1), now, &since);
+        system_info_tick(now); // Refresh the shared 2 s sample before evaluating temperature rules.
         sched_tick(now, &s.pm, s.state == PSU_STATE_ON);
         event_t next;
         if (events_take(&next) && !event_sticky(&s.event)) {
@@ -531,7 +532,6 @@ static void run_controller(deck_settings_t cfg)
                                 ? (s.saver ? 500 : 200) : 100;
         if (alarm_changed || maintenance_changed || wake || now - last_frame >= frame_ms) {
             last_frame = now;
-            system_info_tick(now);
             s.sys = system_info_get();
             s.output_seconds = psu_output_seconds();
             s.shutdown = sched_next_shutdown();

@@ -465,6 +465,7 @@
               <form id="condition">
                 <div class="fields" id="conditional"></div>
                 <div id="condSummary" class="ruleHint"></div>
+                <p id="chipRuleNote" hidden>ESP32-C3 芯片温度每 2 秒采样一次，可设 −10 至 80 ℃。读数无效时重新计时。电源平均温度只统计 T1–T3。</p>
                 <button>添加条件任务</button>
               </form>
               <div id="conditionList"></div>
@@ -546,10 +547,23 @@
               <h2>电源与通信</h2>
               <form id="advanced">
                 <div class="fields" id="profileFields"></div>
+                <div class="ratingBox">
+                  <div class="row spread"><label for="ratedWatts">额定功率（W）</label><strong id="ratingNow">等待读取</strong></div>
+                  <div class="ratingControls">
+                    <input id="ratedWatts" name="rated_w" type="number" min="0" max="10000" step="1" required aria-describedby="ratingHelp">
+                    <div id="ratingOptions" role="group" aria-label="额定功率预设">
+                      <button type="button" value="0">自动</button>
+                      <button type="button" value="495">495</button>
+                      <button type="button" value="750">750</button>
+                      <button type="button" value="1100">1100</button>
+                    </div>
+                  </div>
+                  <p id="ratingHelp">填 0 自动识别。开启扩展采样后优先读电源上报值，读不到时参考已知型号。也可按铭牌填入 1–10000 W，仅用于显示和计算负载率。</p>
+                </div>
                 <p id="limitNote"></p>
                 <p>最长输出时间填 0 可取消限制，最大 10080 分钟。到点关断，不依赖网络。</p>
                 <p>
-                  自动模式优先识别 D495E-S1。带 ~
+                  电压自动解码优先识别 D495E-S1。带 ~
                   的读数为推测值，仅供参考。请在待机时核对型号并选择解码方式。地址修改需重启，扩展读取可能引起不支持命令告警。
                 </p>
                 <h3 class="bootTitle"><i data-icon="power"></i>上电与恢复</h3>

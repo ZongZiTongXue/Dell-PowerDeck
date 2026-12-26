@@ -134,6 +134,9 @@ static struct tm date;
 #define time(p) ((time_t)ms + 1704067200)
 #define localtime_r(t, out) (*(out) = date)
 #define TAG SCHEDULE_TAG
+#include "system_info.h"
+static float mock_chip_temp = NAN;
+system_info_t system_info_get(void) { return (system_info_t){.chip_temp = mock_chip_temp}; }
 #include "sched.c"
 #undef TAG
 static void advance(int dt)
@@ -361,6 +364,44 @@ int main(void)
     pm.val[POUT] = NAN;
     sched_tick(81000, &pm, true);
     assert(command == 0);
+    cfg.cond_tasks[0] = (cond_task_t){.domain = CDOM_THERMAL, .quantity = CTHERM_CHIP, .enabled = true,
+                                     .action = CACTION_FAN, .fan_percent = 85, .threshold = 50,
+                                     .duration = 2, .duration_unit = HOLD_SECONDS};
+    sched_notify_tasks_changed();
+    mock_chip_temp = 51;
+    sched_tick(82000, &pm, true);
+    mock_chip_temp = NAN;
+    sched_tick(84000, &pm, true);
+    assert(command == 0);
+    mock_chip_temp = 50;
+    sched_tick(86000, &pm, true);
+    assert(command == 0);
+    sched_tick(88000, &pm, true);
+    assert(command == 85 && last_event.metric == EVENT_CHIP_TEMP && last_event.measured == 50);
+    mock_chip_temp = 49;
+    sched_tick(90000, &pm, true);
+    assert(command == 0);
+    cfg.cond_tasks[0].action = CACTION_SHUTDOWN;
+    cfg.cond_tasks[0].compare = CCMP_LE;
+    sched_notify_tasks_changed();
+    sched_tick(92000, &pm, true);
+    assert(sched_next_shutdown().source == STOP_CONDITION && sched_next_shutdown().seconds == 2);
+    mock_chip_temp = NAN;
+    sched_tick(94000, &pm, true);
+    assert(sched_next_shutdown().source != STOP_CONDITION);
+    mock_chip_temp = 45;
+    sched_tick(95000, &pm, true);
+    sched_tick(97000, &pm, true);
+    assert(last_event.kind == EV_CONDITION && last_event.measured == 45 &&
+           last_event.metric == (EVENT_CHIP_TEMP | EVENT_LE));
+    advance(1);
+    off();
+    gpio[7] = 1;
+    advance(101);
+    assert(psu_ctrl_request_on());
+    advance(110);
+    assert(psu_ctrl_state() == PSU_STATE_ON);
+    puts("PASS chip temperature, missing samples, fan rollback and shutdown");
     puts("PASS fan policy, interpolation, sensor fallback, overlapping rules, duration, manual and retry");
     sched_init();
     cfg.cond_count = 1;

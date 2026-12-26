@@ -305,9 +305,14 @@ fields('conditional', [
   ['duration_unit', '时间单位', [['0', '分钟'], ['1', '秒'], ['2', '小时']]],
 ]);
 const durationLabel = (rule) => (rule.duration ?? rule.minutes) + ' ' + (['分钟', '秒', '小时'][rule.duration_unit] || '分钟');
+const thermalNames = ['平均温度', 'T1', 'T2', 'T3', '芯片温度'];
 const cond = $('condition').elements;
 cond.domain.value = '1';
 function updateCondition() {
+  const chip = cond.domain.value === '2' && cond.quantity.value === '4';
+  cond.threshold.min = chip ? -10 : 0;
+  cond.threshold.max = chip ? 80 : 100000;
+  show('chipRuleNote', chip);
   const fan = cond.action.value === '1';
   cond.fan_percent.parentElement.hidden = !fan;
   cond.fan_percent.disabled = !fan;
@@ -332,7 +337,7 @@ function updateCondition() {
 }
 function setQuantities() {
   const thermal = cond.domain.value === '2';
-  const labels = thermal ? ['平均温度 ℃', 'T1 ℃', 'T2 ℃', 'T3 ℃'] : ['电流 A', '功率 W'];
+  const labels = thermal ? thermalNames.map(name => name + ' ℃') : ['电流 A', '功率 W'];
   cond.quantity.replaceChildren(...labels.map((label, i) => new Option(label, i)));
   cond.quantity.value = thermal ? '0' : '1';
   cond.quantity.syncChoice?.();
@@ -371,10 +376,21 @@ const hex = (n, d = 2) => (Number.isFinite(n) ? '0x' + n.toString(16).padStart(d
 fields('profileFields', [
   ['profile', '输出电压解码', profiles],
   ['address', 'PMBus 地址', Array.from({ length: 8 }, (_, i) => [88 + i, hex(88 + i)])],
-  ['rated_w', '额定功率 W（0 自动）', 'number', 'min="0" max="10000"'],
   ['max_minutes', '最长连续输出（分钟）', 'number', 'min="0" max="10080"'],
   ['extended', '扩展只读采样', 'check'],
 ]);
+function syncRatingOptions() {
+  for (const button of all('#ratingOptions button')) {
+    button.setAttribute('aria-pressed', String($('ratedWatts').valueAsNumber === +button.value));
+  }
+}
+$('ratedWatts').oninput = syncRatingOptions;
+for (const button of all('#ratingOptions button')) {
+  button.onclick = () => {
+    $('ratedWatts').value = button.value;
+    syncRatingOptions();
+  };
+}
 fields('bootFields', [
   ['boot_mode', '上电后的输出状态', ['保持待机', '自动开启输出', '恢复掉电前状态']],
   ['fast_boot', '<span class="fastBoot"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24"><path fill="currentColor" d="M14 1 3 14h8l-1 9 11-14h-8z"/></svg>Fast Boot</span>', 'check'],
@@ -511,7 +527,7 @@ let d = {},
   trendRetryAt = 0,
   energyUnit = 'Wh';
 const sampleData = {
-  fw: '3.4.0',
+  fw: '3.4.2',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',
@@ -612,7 +628,7 @@ const mock = {
     max_minutes: 0,
     cycle_s: 0,
     scroll_speed: 24,
-    rated_w: 495,
+    rated_w: 0,
     address: 88,
     profile: 1,
   },
@@ -760,13 +776,15 @@ function simulate(path, body, del) {
   const policy = mock.settings.cooling || example;
   sampleData.cool_mode = policy.mode;
   const running = sampleData.state === 'ON' && sampleData.pwr_ok && sampleData.pmbus_online;
+  sampleData.chip_temp_seq = 1 + Math.floor(performance.now() / 2000);
+  sampleData.chip_temp = 47.5 + Math.sin(sampleData.chip_temp_seq / 3) * 1.4;
   let boost = -1;
   for (const rule of mock.tasks.condition) {
     if (rule.action !== 1) continue;
     const temps = [sampleData.t1, sampleData.t2, sampleData.t3].filter(Number.isFinite);
     const mean = temps.reduce((sum, t) => sum + t, 0) / temps.length;
     const reading = rule.domain === 2
-      ? rule.quantity ? sampleData['t' + rule.quantity] : mean
+      ? [mean, sampleData.t1, sampleData.t2, sampleData.t3, sampleData.chip_temp][rule.quantity]
       : sampleData[(rule.quantity ? 'p' : 'i') + (rule.domain ? 'out' : 'in')];
     if (!running || !rule.enabled || !Number.isFinite(reading) ||
         !(rule.compare ? reading <= rule.threshold : reading >= rule.threshold)) {
@@ -796,10 +814,12 @@ function simulate(path, body, del) {
     sampleData.shutdown_source = sampleData.cd_active ? 'countdown' : 'none';
     sampleData.shutdown_remaining = sampleData.cd_remaining;
   }
+  sampleData.max_pout = mock.deck.extended ? 495 : null;
+  sampleData.rating = mock.deck.rated_w || sampleData.max_pout || 495;
+  sampleData.rating_source = mock.deck.rated_w ? 'manual' : sampleData.max_pout ? 'pmbus' : 'model';
+  sampleData.load = sampleData.pout * 100 / sampleData.rating;
   sampleData.time = Date.now() / 1000;
   sampleData.uptime = 26532 + Math.floor(performance.now() / 1000);
-  sampleData.chip_temp_seq = 1 + Math.floor(performance.now() / 2000);
-  sampleData.chip_temp = 47.5 + Math.sin(sampleData.chip_temp_seq / 3) * 1.4;
   return structuredClone(mock[path]);
 }
 async function api(path, body, del = false) {
@@ -1059,8 +1079,11 @@ function render() {
   const energyValue = energyUnit === 'Ah' ? d.energy_ah : d.energy;
   put('energyUnit', energyUnit);
   put('energyValue', fmt(energyValue, 2));
-  const rating = d.rating ?? (cfg.rated_w || d.max_pout);
-  put('rating', rating > 0 ? `额定 ${rating} W` : '未设额定功率');
+  const sourceName = { manual: '手动', pmbus: '电源上报', model: '型号参考' }[d.rating_source] || '额定';
+  const ratingLabel = d.rating > 0 ? sourceName + ' ' + Number(d.rating.toFixed(2)) + ' W'
+    : d.rating_source === 'conflict' ? '上报与型号不符' : '额定功率未知';
+  put('rating', d.rating_source === 'manual' && d.rating > 0 ? '额定 ' + d.rating + ' W' : ratingLabel);
+  put('ratingNow', d.rating_source === 'conflict' ? '请按铭牌设置' : '当前 · ' + ratingLabel);
   const load = Math.min(100, Math.max(0, d.load || 0));
   $('level').style.width = load + '%';
   $('level').className = load >= 85 ? 'load-hot' : load >= 60 ? 'load-warm' : 'load-cool';
@@ -1105,7 +1128,8 @@ function render() {
     ['生产地点', d.mfr_location],
     ['生产日期', d.mfr_date],
     ['最大电流', fmt(d.max_iout, 2, ' A')],
-    ['最大功率', fmt(d.max_pout, 0, ' W')],
+    ['上报上限', fmt(d.max_pout, 1, ' W')],
+    ['负载率依据', ratingLabel],
   ]);
   rows('bus', [
     ['设备地址', hex(d.address)],
@@ -1179,7 +1203,7 @@ function render() {
     ['A2', '最大输入电流', 'max_iin', 'A'],
     ['A3', '最大输入功率', 'max_pin', 'W'],
     ['A6', '最大输出电流', 'max_iout', 'A'],
-    ['A7', '最大输出功率', 'max_pout', 'W'],
+    ['A7', '上报输出上限', 'max_pout', 'W'],
   ];
   $('raw').innerHTML = regs
     .map(
@@ -1503,6 +1527,7 @@ async function loadSettings() {
   fill('appearance', { ...net, ...cfg });
   chooseIdle();
   fill('advanced', { boot_mode: +!!net.auto_power_on, ac_delay: 5, ...net, ...cfg });
+  syncRatingOptions();
   bootHint();
   fillNetwork();
   loadCalibration({ ...cal, linear_offset: cfg.linear_offset, temp3_offset: cfg.temp3_offset });
@@ -1877,14 +1902,13 @@ async function loadTasks() {
           [' – ' + timeStr(v.eh, v.em), ' 开机', ' 关机'][v.type];
       } else {
         const delay = (v.duration ?? v.minutes) ? '持续 ' + durationLabel(v) + ' 后' : '立即';
-        const source =
-          v.domain === 2
-            ? ['平均温度', 'T1', 'T2', 'T3'][v.quantity] + ' ℃'
-            : (v.domain ? '输出' : '输入') + (v.quantity ? '功率' : '电流') + (v.quantity ? ' W' : ' A');
+        const source = v.domain === 2 ? thermalNames[v.quantity]
+          : (v.domain ? '输出' : '输入') + (v.quantity ? '功率' : '电流');
+        const unit = v.domain === 2 ? ' ℃' : v.quantity ? ' W' : ' A';
         desc =
           source +
           (v.compare ? ' ≤ ' : ' ≥ ') +
-          v.threshold +
+          v.threshold + unit +
           (v.action === 1
             ? ` · ${delay}风扇${v.fan_percent === 0 ? '自动' : '至少 ' + v.fan_percent + '%'}`
             : ` · ${delay}关机`);
