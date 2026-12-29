@@ -13,7 +13,7 @@ with sync_playwright() as pw:
     page.set_default_timeout(15000)
     page.goto(url); page.wait_for_timeout(450)
     print(page.locator('body').inner_text()[:460]);assert not errors
-    assert page.evaluate("d.device_id === 'D495E-S1_20EA' && mock.settings.brightness === 80 && cfg.self_test && cfg.saver_mode === 6 && cfg.saver_on === 0 && cfg.saver_s === 60 && cfg.dim_s === 30")
+    assert page.evaluate("d.device_id === 'D495E-S1_20EA' && mock.settings.brightness === 80 && !cfg.self_test && cfg.saver_mode === 6 && cfg.saver_on === 0 && cfg.saver_s === 60 && cfg.dim_s === 30")
     assert page.locator('#inputKwh').text_content()=='0.3926'
     page.locator('label.inlineUnit .choice').click();page.get_by_role('option',name='度',exact=True).click()
     assert page.locator('#energyValue').text_content()=='0.3582'
@@ -154,6 +154,7 @@ with sync_playwright() as pw:
     page.locator('#resetOrder').click();page.wait_for_function('mock.deck.pages[0]===0')
     page.locator('nav [data-go=settings]').click()
     assert page.locator('#factoryReset').is_disabled()
+    assert not page.locator('[name=self_test]').is_checked()
     assert page.locator('[name=ac_delay]').is_disabled()
     assert not page.locator('#advancedOptions').evaluate('e=>e.open')
     assert not page.locator('[name=suffix_len]').count()

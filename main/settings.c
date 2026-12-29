@@ -331,7 +331,7 @@ bool deck_valid(const deck_settings_t *v)
            (v->saver_s == 0 || (v->saver_s >= 10 && v->saver_s <= 3600)) &&
            (v->suffix_len == 0 || v->suffix_len == 3 || v->suffix_len == 4 || v->suffix_len == 6 ||
             v->suffix_len == 12) &&
-           v->version == 2 && v->triple_click < KEY_COUNT && v->style < STYLE_COUNT &&
+           v->version == DECK_VERSION && v->triple_click < KEY_COUNT && v->style < STYLE_COUNT &&
            v->start_page < PAGE_COUNT && v->click < KEY_COUNT && v->double_click < KEY_COUNT &&
            v->hold_ms >= 1500 && v->hold_ms <= 5000 &&
            (v->cycle_s == 0 || (v->cycle_s >= 5 && v->cycle_s <= 120)) &&
@@ -357,6 +357,11 @@ void deck_load(bool legacy)
         nvs_close(h);
         if (err == ESP_OK && (sz == sizeof(s_deck) || sz == 40 || sz == 36 || (sz == 28 && s_deck.version == 1))) {
             bool upgrade = s_deck.version == 1;
+            bool migrate = upgrade || s_deck.version == 2;
+            // The full-size v2 record cannot distinguish an explicit choice from
+            // an inherited self-test flag. Require a fresh opt-in for that layout.
+            if (sz == sizeof s_deck && s_deck.version == 2) s_deck.self_test = 0;
+            if (migrate) s_deck.version = DECK_VERSION;
             if (sz <= 40) s_deck.oled_color = 0;
             if (sz <= 36) {
                 s_deck.boot_mode = s_cfg.auto_power_on ? POWER_START : POWER_STANDBY;
@@ -364,7 +369,6 @@ void deck_load(bool legacy)
                 s_deck.fast_boot = s_deck.ac_recover = 0;
             }
             if (upgrade) {
-                s_deck.version = 2;
                 s_deck.saver_s = 300;
                 s_deck.saver_mode = 1;
                 s_deck.max_minutes = 0;
@@ -380,13 +384,13 @@ void deck_load(bool legacy)
                 s_deck.standby_eco = 1;
             }
             if (deck_valid(&s_deck)) {
-                if (sz < sizeof s_deck && !deck_save(&s_deck)) ESP_LOGE(TAG, "Could not persist key migration");
+                if ((migrate || sz < sizeof s_deck) && !deck_save(&s_deck)) ESP_LOGE(TAG, "Could not persist key migration");
                 return;
             }
         }
     }
     deck_settings_t initial = {
-        .version = 2,
+        .version = DECK_VERSION,
         .boot_mode = missing && legacy && s_cfg.auto_power_on ? POWER_START : POWER_STANDBY,
         .ac_delay = 5,
         .radio_tag = RADIO_TAG,
@@ -401,7 +405,7 @@ void deck_load(bool legacy)
         .dim_s = 30,
         .saver_s = 60,
         .saver_mode = SAVER_MIX,
-        .self_test = !legacy && missing,
+        .self_test = 0,
         .address = 0x58,
         .profile = legacy ? PROFILE_D495 : PROFILE_AUTO,
     };

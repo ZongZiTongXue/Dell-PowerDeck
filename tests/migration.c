@@ -166,7 +166,7 @@ int main(void)
     mem[4].buf[0] = 0xff;
     settings_init();
     assert(cooling_get()->mode == COOL_AUTO);
-    assert(deck_get().profile == PROFILE_AUTO && deck_get().self_test);
+    assert(deck_get().profile == PROFILE_AUTO && !deck_get().self_test);
     assert(!settings_get()->ap_ssid[0] && settings_get()->brightness == 80);
     const cond_task_t *boost = settings_get()->cond_tasks;
     assert(settings_get()->cond_count == 1 && boost->enabled && boost->domain == CDOM_THERMAL &&
@@ -177,12 +177,29 @@ int main(void)
     assert(settings_get()->ap_enabled && settings_get()->wifi_enabled && !settings_get()->keep_ap);
     assert(deck_get().tx_dbm == 20 && deck_get().standby_eco);
     deck_settings_t radio = deck_get();
+    // A full-size v2 record must not power the load, even if NVS is read-only.
+    radio.version = 2;
+    radio.self_test = 1;
     radio.oled_color = 2;
+    assert(sizeof radio == 44);
+    nvs_set_blob(1, "deck", &radio, sizeof radio);
+    fail_write = true;
+    settings_init();
+    assert(!deck_get().self_test);
+    fail_write = false;
+    settings_init();
+    radio = deck_get();
+    assert(radio.version == DECK_VERSION && !radio.self_test && radio.oled_color == 2);
+    radio.self_test = 1; // A subsequent explicit choice survives reboot.
     assert(deck_save(&radio));
     settings_init();
-    assert(deck_get().oled_color == 2);
+    assert(deck_get().oled_color == 2 && deck_get().self_test);
     radio.oled_color = 3;
     assert(!deck_save(&radio));
+    radio.version = 2;
+    nvs_set_blob(1, "deck", &radio, 40);
+    settings_init();
+    assert(deck_get().self_test && deck_get().version == DECK_VERSION);
     radio.self_test = 0;
     nvs_set_blob(1, "deck", &radio, 40);
     settings_init();
@@ -272,7 +289,7 @@ int main(void)
     assert(candidate_next(&candidates, nets) == -1);
     puts("PASS strongest saved Wi-Fi, duplicates, auth mismatch, retry order and hidden fallback");
     deck_settings_t d = deck_get();
-    assert(d.version == 2 && d.double_click == KEY_PREV && d.triple_click == KEY_STYLE && d.suffix_len == 4);
+    assert(d.version == DECK_VERSION && d.double_click == KEY_PREV && d.triple_click == KEY_STYLE && d.suffix_len == 4);
     assert(d.boot_mode == POWER_START);
     nvs_set_blob(1, "deck", &d, 36);
     settings_init();
@@ -333,7 +350,7 @@ int main(void)
     fail_write = false;
     assert(settings_factory_reset());
     settings_init();
-    assert(!settings_get()->period_count && !settings_get()->auto_power_on && deck_get().self_test &&
+    assert(!settings_get()->period_count && !settings_get()->auto_power_on && !deck_get().self_test &&
            settings_get_cal()->vout == .383f);
     puts("PASS NVS defaults, legacy settings, tasks, offsets, reboot, bounds and failed write");
 }

@@ -676,7 +676,7 @@ const mock = {
     triple_click: 1,
     oled_color: 0,
     extended: 0,
-    self_test: 1,
+    self_test: 0,
     boot_mode: 0,
     fast_boot: 0,
     ac_recover: 0,
@@ -2087,7 +2087,7 @@ submit('factoryForm', async () => {
   if (input.value !== 'RESET') return;
   input.value = '';
   if (!await dialog('恢复出厂设置并重启？',
-    '网络、密码、任务、校准和日志将被清除，无法撤销。下次冷上电将执行带输出自检，可能短暂接通负载。',
+    '网络、密码、任务、校准和日志将被清除，无法撤销。重置后上电保持待机。',
     '清除并重启', true, 'danger')) return;
   if (demo) return toast('演示模式不会清除设置', 'info');
   if (d.state !== 'OFF' || !online || updating || rebooting) throw Error('设备状态已变化，请重新确认。');

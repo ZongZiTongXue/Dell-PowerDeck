@@ -161,6 +161,8 @@ typedef struct {
     uint8_t oled_color; // Browser rendering of physical panel: yellow/blue, blue, white.
 } deck_settings_t;
 
+enum { DECK_VERSION = 3 };
+
 enum { POWER_STANDBY, POWER_START, POWER_RESTORE };
 // Only the controller task updates the last confirmed state. Never write on each poll.
 enum { MEMORY_OFF, MEMORY_ON, MEMORY_LOCK, MEMORY_OC, MEMORY_OC_LV };
