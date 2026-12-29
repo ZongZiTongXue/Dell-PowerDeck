@@ -18,6 +18,7 @@ void wifi_mgr_start(bool temporary_ap);
 bool wifi_mgr_clock_ready(void);
 const char *wifi_mgr_ssid(void);
 const char *wifi_mgr_id(void);
+void wifi_mgr_configured_name(char name[33]);
 #define WIFI_CHOICES 20
 typedef struct {
     char name[33];

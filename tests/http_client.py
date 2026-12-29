@@ -43,6 +43,9 @@ class Mock(BaseHTTPRequestHandler):
         if key=='login':
             assert json.loads(raw)=={'password':'demo-login'}
             signed_in=True
+        elif key=='factory-reset':
+            assert state['state']=='OFF' and json.loads(raw)=={'confirm':'RESET'}
+            calls.append((key,1))
         elif key=='reboot':
             calls.append(('reboot',1));state.update(boot_id=222,uptime=1)
             self.close_connection=True
@@ -88,12 +91,13 @@ with sync_playwright() as pw:
         assert page.locator('#ledRed').get_attribute('fill')=='#ff4e54'
         assert page.locator('#led').get_attribute('fill')==('#55fca3' if green else '#3e5164')
         assert page.locator('#avgTemp').text_content()=='34.0'
+        page.wait_for_function('liveValues.size===0',timeout=1500)
         assert page.locator('[data-value=load]').text_content()==('50.0' if green else '0.0')
         assert page.locator('[data-value=vout]').all_text_contents()==(['12.23']*2 if green else ['0.00']*2)
         page.wait_for_timeout(550)
         cards.append(Image.open(BytesIO(page.locator('.hero').screenshot())).convert('RGB'))
     state.update(state='ON',pwr_ok=True,pout=.2,iout=.02,vout=12.22,load=.2/495*100)
-    page.wait_for_function("d.pout===.2")
+    page.wait_for_function("d.pout===.2 && liveValues.size===0",timeout=2000)
     assert page.locator('[data-value=load]').text_content()=='0.04'
     page.wait_for_timeout(550);page.locator('.hero').screenshot(path='docs/previews/low-load.png')
     w,h=cards[0].size
@@ -126,7 +130,7 @@ with sync_playwright() as pw:
     page.locator('nav [data-go=cooling]').click();page.locator('#coolForm [name=mode][value="2"]').check()
     page.locator('#coolForm button.primary').click();page.locator('#confirm').click()
     page.wait_for_function('net.cooling?.mode===2')
-    assert calls[-1]==('cooling',{'mode':2,'source':0,'fixed':60,'temp':[20,30,35,40,50,55,60,70,85],'speed':[35,35,40,45,60,70,80,100,100]})
+    assert calls[-1]==('cooling',{'mode':2,'source':0,'fixed':60,'temp':[10,20,30,40,50,60,70,80,90,100],'speed':[35,35,35,45,60,80,100,100,100,100]})
     page.locator('nav [data-go=overview]').click()
     state.update(fan_mode='rpm');page.wait_for_function("d.fan_mode==='rpm'");page.locator('#fanWrite').click()
     assert 'RPM' in page.locator('#message').text_content();page.locator('#confirm').click();assert len([k for k,_ in calls if k=='fan'])==2
@@ -145,6 +149,7 @@ with sync_playwright() as pw:
     page.wait_for_function("d.rating_source==='conflict'")
     assert '不符' in page.locator('#rating').text_content() and '铭牌' in page.locator('#ratingNow').text_content()
     assert page.locator('[data-value=load]').text_content()=='—'
+    page.locator('#advancedOptions summary').click()
     page.locator('#ratingOptions button[value="750"]').click()
     assert page.locator('#ratedWatts').input_value()=='750' and not config['rated_w']
     page.locator('[name=extended]').check();page.locator('#advanced button.primary').click()
@@ -192,6 +197,17 @@ with sync_playwright() as pw:
     page.set_input_files('#file','build/dell_powerdeck.bin');page.locator('#install').click();page.wait_for_selector('#modal[open]');assert version in page.locator('#modalTitle').text_content();page.locator('#confirm').click();page.wait_for_function('!window.oldConsole && typeof d!=="undefined" && !updating && d.fw==="'+version+'"',timeout=20000)
     assert page.url.endswith('#firmware') and page.locator('#install').is_disabled()
     assert calls[-1]==('ota',len(image)) and not errors
+    page.locator('nav [data-go=settings]').click()
+    reset=page.locator('#factoryReset')
+    field=page.locator('#factoryForm input')
+    field.fill('wrong');reset.click();assert not page.locator('#modal').is_visible()
+    field.fill('RESET');reset.click();page.wait_for_selector('#modal[open]')
+    page.locator('#dismiss').click();page.wait_for_selector('#modal',state='hidden')
+    assert not field.input_value() and not any(k=='factory-reset' for k,v in calls)
+    field.fill('RESET');reset.click();page.locator('#confirm').click()
+    page.wait_for_function('document.querySelector("#modalTitle").textContent==="已恢复出厂设置"')
+    assert calls.count(('factory-reset',1))==1 and not errors
+    print('PASS HTTP mock: factory reset invalid input, cancellation and confirmation')
     print('PASS HTTP mock: login, state labels, LEDs, 0 V, load, fan, alarms, mirror, settings, offline, OTA validation and reconnect',version,len(image))
     browser.close()
 

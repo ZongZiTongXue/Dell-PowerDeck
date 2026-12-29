@@ -13,6 +13,21 @@ with sync_playwright() as pw:
     page.set_default_timeout(15000)
     page.goto(url); page.wait_for_timeout(450)
     print(page.locator('body').inner_text()[:460]);assert not errors
+    assert page.evaluate("d.device_id === 'D495E-S1_20EA' && mock.settings.brightness === 80 && cfg.self_test && cfg.saver_mode === 6 && cfg.saver_on === 0 && cfg.saver_s === 60 && cfg.dim_s === 30")
+    assert page.locator('#inputKwh').text_content()=='0.3926'
+    page.locator('label.inlineUnit .choice').click();page.get_by_role('option',name='度',exact=True).click()
+    assert page.locator('#energyValue').text_content()=='0.3582'
+    page.locator('label.inlineUnit .choice').click();page.get_by_role('option',name='自动轮换').click()
+    page.locator('nav [data-go=firmware]').click()
+    page.locator('#reboot').click(force=True)
+    assert '关闭输出' in page.locator('#toastText').text_content() and not page.locator('#modal').is_visible()
+    page.locator('nav [data-go=about]').click();page.locator('#chipBoost').click()
+    assert page.evaluate('cond.quantity.value==="4" && cond.duration.value==="10" && cond.duration_unit.value==="1" && cond.threshold.value==="55" && cond.compare.value==="2" && cond.fan_percent.value==="50" && mock.tasks.condition.length===1 && mock.tasks.condition[0].enabled')
+    page.evaluate('cond.domain.value="1";setQuantities();cond.quantity.value="4";cond.threshold.value="0.0025";updateCondition()')
+    assert '输出电量 > 0.0025 kWh' in page.locator('#condSummary').text_content()
+    assert page.locator('#energyRuleNote').is_visible() and page.evaluate('cond.threshold.checkValidity()')
+    assert page.evaluate('cond.quantity.options.length===9 && quantities[0].length===5')
+    page.reload();page.wait_for_timeout(450)
     for width in [1440,390,320,768,1024]:
         page.set_viewport_size({'width':width,'height':1000 if width>1000 else 844})
         for tab in ['overview','display','cooling','automation','diagnostics','settings','about','firmware']:
@@ -33,22 +48,29 @@ with sync_playwright() as pw:
         page.wait_for_timeout(240)
         assert not page.evaluate('document.body.scrollWidth-innerWidth') and not errors
         if width in (1440,390):page.screenshot(path=f'docs/previews/cooling-{width}.png')
-    assert page.locator('[data-knot]').count()==9
+    assert page.locator('[data-knot]').count()==10
+    assert '芯片温度' in page.locator('#coolRows').text_content()
+    assert page.evaluate('rotor.playState==="running" && coolingDraft().temp.every((v,i)=>v===(i+1)*10)')
+    page.evaluate('sampleData.fan=18000;refresh()')
+    page.wait_for_function('rotor.playbackRate>3.9')
+    page.evaluate('sampleData.fan=0;refresh()')
+    page.wait_for_function('rotor.playState==="paused"')
+    page.evaluate('sampleData.fan=4250;refresh()')
     for i in (3,4,5):page.locator(f'[name=speed{i}]').fill('100')
     knot=page.locator('[data-knot="4"]').bounding_box()
     x,y=knot['x']+14,knot['y']+14
-    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+85,steps=4);page.mouse.up()
+    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x-100,y+85,steps=4);page.mouse.up()
     assert int(page.locator('[name=speed4]').input_value())<65
-    assert page.evaluate('controls.speed3.value==="100" && controls.speed5.value==="100" && validCurve(coolingDraft())')
+    assert page.evaluate('coolingDraft().temp[4]===50 && controls.speed3.value==="100" && controls.speed5.value==="100" && validCurve(coolingDraft())')
     page.locator('#resetCurve').click()
-    page.locator('#coolForm [name=temp4]').fill('40');page.locator('#coolForm button.primary').click()
-    assert '检查' in page.locator('#message').text_content();page.locator('#confirm').click();page.wait_for_selector('#modal',state='hidden')
-    page.locator('#coolForm [name=temp4]').fill('50');page.locator('#coolForm button.primary').click()
+    assert page.locator('#coolForm [name=temp4]').count()==0
+    page.locator('#coolForm button.primary').click()
     page.wait_for_function('document.querySelector("#modalTitle").textContent.includes("温控曲线")')
     page.locator('#confirm').click();page.wait_for_function('mock.settings.cooling?.mode===2 && d.fan_sent===49')
     page.locator('#coolForm [name=mode][value="1"]').check();page.locator('#coolForm [name=fixed]').fill('67')
     page.locator('#coolForm button.primary').click();page.locator('#confirm').click()
     page.wait_for_function('d.fan_sent===67')
+    page.evaluate('mock.tasks.condition.length=0')
     page.locator('#addBoost').click()
     assert page.evaluate('values("condition").action===1 && values("condition").threshold===200 && values("condition").duration===0')
     page.locator('#condition button').click();page.locator('#confirm').click()
@@ -97,11 +119,16 @@ with sync_playwright() as pw:
     page.locator('#errTab').click();assert '未校时' in page.locator('#journalRows').text_content()
     rows=export_log('#exportLog')
     assert [r['代码'] for r in rows]==['E003','P203'] and rows[1]['北京时间']=='未校时'
+    page.locator('#clearLog').click();page.locator('#dismiss').click();page.wait_for_selector('#modal',state='hidden')
+    assert len(export_log('#exportAll'))==3
+    page.locator('#clearLog').click();page.locator('#confirm').click();page.wait_for_function('journal?.errors.length===0 && journal.actions.length===1')
+    assert '暂无故障' in page.locator('#journalRows').text_content()
     page.locator('nav [data-go=automation]').click()
     page.locator('#count button.primary').click()
     page.wait_for_function('d.cd_active && d.shutdown_remaining<1800 && d.shutdown_remaining>1790')
     assert '倒计时关机剩余' in page.locator('#signals').text_content()
-    page.locator('#cancel').click()
+    assert page.locator('#count button').count()==1 and page.locator('#countAction').text_content()=='取消定时'
+    page.locator('#countAction').click()
     page.wait_for_function('!d.cd_active && d.shutdown_source==="none"')
     page.evaluate('sampleData.clock_ready=false;refresh()');page.wait_for_function('!timeReady()')
     assert page.locator('#period button').is_disabled() and '暂停' in page.locator('#clock').text_content()
@@ -126,7 +153,12 @@ with sync_playwright() as pw:
     page.locator('[aria-label="上移输出"]').click();page.wait_for_function('mock.deck.pages[0]===7')
     page.locator('#resetOrder').click();page.wait_for_function('mock.deck.pages[0]===0')
     page.locator('nav [data-go=settings]').click()
+    assert page.locator('#factoryReset').is_disabled()
     assert page.locator('[name=ac_delay]').is_disabled()
+    assert not page.locator('#advancedOptions').evaluate('e=>e.open')
+    assert not page.locator('[name=suffix_len]').count()
+    page.locator('[name=ap_ssid]').fill('Lab_1234');page.locator('#resetSSID').click()
+    assert page.locator('[name=ap_ssid]').input_value()=='D495E-S1_20EA'
     page.locator('[name=boot_mode] + .choice').click();page.locator('#choices [role=option]').filter(has_text='恢复掉电前状态').click()
     page.locator('[name=fast_boot]').check();page.locator('[name=ac_recover]').check()
     assert 'Fast Boot' in page.locator('.fastBoot').text_content()
@@ -182,7 +214,7 @@ with sync_playwright() as pw:
     assert page.locator('#confirm').evaluate('b=>getComputedStyle(b).backgroundColor')=='rgb(188, 54, 71)'
     page.locator('#confirm').click();page.wait_for_function("document.querySelector('#modal').classList.contains('closing')")
     page.wait_for_selector('#state.standby')
-    assert '上次输出时长' in page.locator('#signals').text_content()
+    assert '上次输出' in page.locator('#signals').text_content()
     page.evaluate('sampleData.alarm="电源过温";sampleData.alarm_id="P201";sampleData.alarm_hint="请检查风道和风扇";sampleData.alarm_code=4;refresh()');page.wait_for_selector('#modal[open]');assert page.locator('#modalTitle').text_content()=='P201 · 电源过温'
     page.evaluate('Object.assign(sampleData,{state:"FAULT",alarm:"AC 输入异常",alarm_id:"E003",alarm_code:65539,alarm_hint:"请检查交流供电"});refresh()')
     page.wait_for_selector('#state.bad')

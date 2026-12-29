@@ -45,7 +45,7 @@ typedef struct {
     uint16_t status_word, raw[CHANNEL_COUNT];
     uint32_t raw_mask;
     float val[CHANNEL_COUNT], output_sense, efficiency, loss, load, peak, rating;
-    double energy_wh, energy_ah;
+    double energy_wh, energy_ah, input_wh;
     char mfr_id[33], mfr_model[33], mfr_rev[33], mfr_serial[33], mfr_date[33], mfr_location[33];
 } pmbus_data_t;
 

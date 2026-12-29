@@ -12,9 +12,10 @@ enum { PTASK_PERIOD = 0, PTASK_ON = 1, PTASK_OFF = 2 };
 enum { PREPEAT_ONCE = 0, PREPEAT_DAILY = 1, PREPEAT_WEEKLY = 2 };
 /* condition domain / quantity / compare */
 enum { CDOM_INPUT = 0, CDOM_OUTPUT = 1, CDOM_THERMAL = 2 };
-enum { CQUANT_CURRENT = 0, CQUANT_POWER = 1 };
+enum { CQUANT_CURRENT = 0, CQUANT_POWER = 1, CQUANT_VOLTAGE, CQUANT_WH, CQUANT_KWH,
+       CQUANT_AH, CQUANT_LOAD, CQUANT_EFFICIENCY, CQUANT_RPM };
 enum { CTHERM_MEAN, CTHERM_T1, CTHERM_T2, CTHERM_T3, CTHERM_CHIP };
-enum { CCMP_GE = 0, CCMP_LE = 1 };
+enum { CCMP_GE = 0, CCMP_LE = 1, CCMP_GT = 2 };
 enum { CACTION_SHUTDOWN = 0, CACTION_FAN = 1 };
 
 typedef struct {
@@ -78,6 +79,8 @@ typedef struct {
 #define SETTINGS_MAGIC 0x44343935u /* 'D495' */
 #define SETTINGS_VERSION 4
 
+bool panel_id(char out[33], const char *model, const char mac[13]);
+void panel_ssid(char out[33], const char *base, unsigned tail, const char *id, const char mac[13]);
 const saved_wifi_t *router_at(const app_settings_t *cfg, unsigned i);
 bool router_update(app_settings_t *cfg, const char *ssid, const char *pass, bool forget);
 
@@ -142,7 +145,7 @@ enum {
 };
 enum { PROFILE_AUTO, PROFILE_D495, PROFILE_LINEAR, PROFILE_RAW, PROFILE_COUNT };
 // Two independent idle policies in the original NVS byte. Old values keep output awake.
-enum { SAVER_AWAKE, SAVER_FACE, SAVER_BLANK, SAVER_DRIFT, SAVER_ORIGINAL, SAVER_ROAM, SAVER_MIX, SAVER_COUNT };
+enum { SAVER_AWAKE, SAVER_FACE, SAVER_BLANK, SAVER_DRIFT, SAVER_ORIGINAL, SAVER_ROAM, SAVER_MIX, SAVER_ZZZ, SAVER_COUNT };
 static inline uint8_t saver_standby(uint8_t modes) { return modes & 15; }
 static inline uint8_t saver_running(uint8_t modes) { return modes >> 4; }
 typedef struct {
@@ -155,6 +158,7 @@ typedef struct {
     uint8_t saver_mode; // low nibble: standby, high nibble: output running
     uint8_t radio_tag, tx_dbm, standby_eco; // previously tail padding in the 36-byte v2 blob
     uint8_t boot_mode, fast_boot, ac_recover, ac_delay;
+    uint8_t oled_color; // Browser rendering of physical panel: yellow/blue, blue, white.
 } deck_settings_t;
 
 enum { POWER_STANDBY, POWER_START, POWER_RESTORE };
@@ -179,8 +183,8 @@ page_order_t page_order_get(void);
 bool page_order_save(page_order_t order);
 
 // Separate versioned NVS blob. Do not grow the legacy settings structs.
-#define COOL_POINTS 9
-#define COOL_VERSION 2
+#define COOL_POINTS 10
+#define COOL_VERSION 3
 enum { COOL_AUTO, COOL_FIXED, COOL_CURVE };
 typedef struct {
     uint8_t version, mode, source, fixed; // source 0 = hottest available, 1..3 = T1..T3

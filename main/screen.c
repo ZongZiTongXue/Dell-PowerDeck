@@ -72,7 +72,7 @@ static void icon(u8g2_t *g, uint8_t page, int x, int y)
         [PAGE_STATUS] = {0, 0x020, 0x020, 0x050, 0x050, 0x38b, 0x00a, 0x004, 0x004, 0},
         [PAGE_ID] = {0, 0x3ff, 0x201, 0x2cd, 0x2c1, 0x21d, 0x2c1, 0x201, 0x3ff, 0},
         [PAGE_NET] = {0, 0x078, 0x186, 0x201, 0x078, 0x084, 0, 0x030, 0x030, 0},
-        [PAGE_SYSTEM] = {0x054, 0x1fe, 0x303, 0x132, 0x333, 0x132, 0x303, 0x102, 0x1fe, 0x0a8},
+        [PAGE_SYSTEM] = {0x054, 0x1fe, 0x303, 0x102, 0x303, 0x102, 0x303, 0x102, 0x1fe, 0x0a8},
         [PAGE_ABOUT] = {0x030, 0x030, 0, 0x070, 0x030, 0x030, 0x030, 0x030, 0x078, 0x078},
         [PAGE_SESSION] = {0x078, 0x084, 0x122, 0x221, 0x221, 0x239, 0x201, 0x102, 0x084, 0x078},
         [PAGE_VOLTAGE] = {0x303, 0x303, 0x303, 0x186, 0x186, 0x186, 0x0cc, 0x0cc, 0x078, 0x030},
@@ -308,8 +308,8 @@ static void pixel_header(u8g2_t *g, const screen_t *s)
 static void pixel_pair(u8g2_t *g, const screen_t *s, int row, const char *value)
 {
     static const char *const fields[PAGE_COUNT][3] = {
-        [PAGE_ENERGY] = {"EFF", "PEAK", "TOTAL"}, [PAGE_THERMAL] = {"T1/2", "T3", "FAN"},
-        [PAGE_STATUS] = {"POWER", "BUS", "CODE"}, [PAGE_ID] = {"BRAND", "MODEL", "S/N"},
+        [PAGE_ENERGY] = {"EFF", "PEAK", "OUT"}, [PAGE_THERMAL] = {"T1/2", "T3", "FAN"},
+        [PAGE_STATUS] = {"POWER", "BUS", "CODE"}, [PAGE_ID] = {"BRAND", "MODEL", "UUID"},
         [PAGE_NET] = {"MODE", "WI-FI", "IP"}, [PAGE_INPUT] = {"VOLT", "AMP", "WATT"},
         [PAGE_OUTPUT] = {"VOLT", "AMP", "WATT"}, [PAGE_SYSTEM] = {"UP", "CHIP", "FREE"},
         [PAGE_ABOUT] = {"FW", "BUILD", "CPU"}, [PAGE_VOLTAGE] = {"IN", "OUT", "MODE"},
@@ -317,6 +317,7 @@ static void pixel_pair(u8g2_t *g, const screen_t *s, int row, const char *value)
     int y = 16 + 16 * row;
     u8g2_SetFont(g, TINY);
     const char *name = s->page == PAGE_SESSION && row == 0 && s->state == PSU_STATE_ON ? "NOW" : fields[s->page][row];
+    if (s->page == PAGE_ENERGY && row == 2 && s->elapsed / 5000 % 4 == 3) name = "IN";
     u8g2_DrawStr(g, 0, y + 11, name);
     u8g2_DrawBox(g, 35, y + 5, 2, 2);
     u8g2_DrawBox(g, 35, y + 10, 2, 2);
@@ -324,14 +325,13 @@ static void pixel_pair(u8g2_t *g, const screen_t *s, int row, const char *value)
     const char *unit = value + n;
     if (*unit == ' ') unit++;
     if (n && n < 12 && (!strcmp(unit,"V") || !strcmp(unit,"A") || !strcmp(unit,"W") ||
-        !strcmp(unit,"Wh") || !strcmp(unit,"%") || !strcmp(unit,"℃") || !strcmp(unit,"RPM") || !strcmp(unit,"KiB"))) {
+        !strcmp(unit,"Wh") || !strcmp(unit,"Ah") || !strcmp(unit,"kWh") || !strcmp(unit,"%") || !strcmp(unit,"℃") || !strcmp(unit,"RPM") || !strcmp(unit,"KiB"))) {
         char num[12];
         memcpy(num, value, n);
         num[n] = 0;
         pixel_digits(g, s, row + 1, num, unit);
         return;
     }
-    if (s->page == PAGE_NET && !row) value = *s->sta_ip ? "STA ONLINE" : *s->ap_ip ? "AP MODE" : "OFFLINE";
     for (const char *p = value; *p; p++) if ((unsigned char)*p >= 128) { u8g2_SetFont(g, BODY); break; }
     line_band(g, s, 44, 84, y + 12, *value ? value : "--", 0, y, y + 16);
 }
@@ -462,7 +462,8 @@ void screen_duration(char out[24], uint32_t seconds)
 static void details(u8g2_t *g, const screen_t *s)
 {
     const pmbus_data_t *d = &s->pm;
-    if (s->cfg.style == STYLE_PIXEL) pixel_header(g, s);
+    bool pixel = s->cfg.style == STYLE_PIXEL;
+    if (pixel) pixel_header(g, s);
     else header(g, s, titles[s->page]);
     char b[64], a[32], c[32];
     switch (s->page) {
@@ -485,7 +486,10 @@ static void details(u8g2_t *g, const screen_t *s)
         pair(g, s, 0, "输入", b);
         voltage(b, d, " V");
         pair(g, s, 1, "输出", b);
-        pair(g, s, 2, "来源", voltage_note(d));
+        pair(g, s, 2, "来源", !pixel ? voltage_note(d) : !d->online ? "OFFLINE" :
+             d->vout_ratio ? "P / I" : !isfinite(d->val[VOUT]) ? "NO DATA" :
+             d->profile == PROFILE_D495 ? "DELL" : d->vout_estimated ? "ESTIMATE" :
+             d->profile == PROFILE_AUTO ? "ZERO" : "LINEAR16");
         break;
     case PAGE_SESSION:
         if (s->output_seconds == UINT32_MAX) strcpy(b, "--");
@@ -509,18 +513,22 @@ static void details(u8g2_t *g, const screen_t *s)
         break;
     }
     case PAGE_ABOUT:
-        pair(g, s, 0, "版本", s->sys.version);
+        snprintf(b, sizeof b, "%s%s", s->sys.version[0] == 'v' ? "" : "v", s->sys.version);
+        pair(g, s, 0, "版本", b);
         pair(g, s, 1, "构建", s->sys.date);
         pair(g, s, 2, "芯片", s->sys.chip);
         break;
-    case PAGE_ENERGY:
+    case PAGE_ENERGY: {
+        unsigned unit = s->elapsed / 5000 % 4;
         number(b, d->efficiency, 1, " %");
         pair(g, s, 0, "效率", b);
         number(b, d->peak, 1, " W");
         pair(g, s, 1, "峰值", b);
-        number(b, (float)d->energy_wh, 2, " Wh");
-        pair(g, s, 2, "电量", b);
+        if (unit < 2) number(b, unit ? d->energy_ah : d->energy_wh, 2, unit ? " Ah" : " Wh");
+        else number(b, (unit == 3 ? d->input_wh : d->energy_wh) / 1000.0, 4, pixel ? " kWh" : " 度");
+        pair(g, s, 2, unit == 3 ? "输入" : "输出", b);
         break;
+    }
     case PAGE_THERMAL:
         number(a, d->val[TEMP1], 1, "");
         number(c, d->val[TEMP2], 1, "");
@@ -539,11 +547,11 @@ static void details(u8g2_t *g, const screen_t *s)
     case PAGE_STATUS:
         snprintf(b, sizeof b, "AC %s PG %s", s->ac_ok ? "OK" : "NG", s->pwr_ok ? "OK" : "--");
         pair(g, s, 0, "信号", b);
-        snprintf(b, sizeof b, "0x%02X  %s", d->address, d->online ? "在线" : "离线");
+        snprintf(b, sizeof b, "0x%02X  %s", d->address, pixel ? (d->online ? "ONLINE" : "OFFLINE") : (d->online ? "在线" : "离线"));
         pair(g, s, 1, "总线", b);
         if (s->alarm) {
             alarm_info_t info = alarm_info(s->alarm);
-            snprintf(b, sizeof b, "%s %s", info.id, info.reason);
+            snprintf(b, sizeof b, "%s%s%s", info.id, pixel ? "" : " ", pixel ? "" : info.reason);
             pair(g, s, 2, "代码", b);
         } else {
             if (d->status_valid)
@@ -556,19 +564,19 @@ static void details(u8g2_t *g, const screen_t *s)
     case PAGE_ID:
         pair(g, s, 0, "厂商", d->mfr_id);
         pair(g, s, 1, "型号", d->mfr_model);
-        pair(g, s, 2, "序列号", d->mfr_serial);
+        pair(g, s, 2, "UUID:", s->uuid);
         break;
     case PAGE_NET:
         if (*s->sta_ip) {
-            pair(g, s, 0, "模式", "STA 已连接");
+            pair(g, s, 0, "模式", pixel ? "STA ONLINE" : "STA 已连接");
             pair(g, s, 1, "Wi-Fi", s->ssid);
             pair(g, s, 2, "IP", s->sta_ip);
         } else if (*s->ap_ip) {
-            pair(g, s, 0, "模式", "AP 热点");
+            pair(g, s, 0, "模式", pixel ? "AP" : "AP 热点");
             pair(g, s, 1, "名称", s->ssid);
             pair(g, s, 2, "IP", s->ap_ip);
         } else {
-            pair(g, s, 0, "状态", !s->network_started ? "网络关闭" : s->sta_enabled ? "STA 未连接" : "未连接");
+            pair(g, s, 0, "状态", pixel ? (s->network_started ? "OFFLINE" : "OFF") : !s->network_started ? "网络关闭" : s->sta_enabled ? "STA 未连接" : "未连接");
             pair(g, s, 1, "Wi-Fi", s->sta_enabled ? s->ssid : "--");
             pair(g, s, 2, "IP", "--");
         }
@@ -652,7 +660,7 @@ static void loading(u8g2_t *g, const screen_t *s)
     line(g, s, 0, 128, 60, hint, 1);
 }
 
-// Choose a different path across the 128x64 pixel area every twelve seconds.
+// Mix a segment number to pick reproducible waypoints on the panel.
 static uint32_t point(unsigned segment)
 {
     uint32_t n = segment + 0x9e3779b9u;
@@ -669,26 +677,26 @@ uint8_t screen_idle_mode(const screen_t *s, bool input)
     if (s->state == PSU_STATE_OFF) mode = saver_standby(s->cfg.saver_mode);
     else if (s->state == PSU_STATE_ON) mode = saver_running(s->cfg.saver_mode);
     else return SAVER_AWAKE;
-    if (mode == SAVER_MIX) return ((s->idle_ms - delay) / 12000u) % 2 ? SAVER_FACE : SAVER_ROAM;
+    if (mode == SAVER_MIX) return ((s->idle_ms - delay) / 5000u) % 2 ? SAVER_FACE : SAVER_ROAM;
     return mode;
 }
 
 static void sleepy_face(u8g2_t *g, int x, int y, unsigned face)
 {
-    // 5 x 7 eyes and mouth, doubled on the panel.
+    // Left eye, mouth and right eye are independent 5 x 7 bitmaps.
     static const uint8_t glyph[][7] = {
-        {0, 0, 0, 31, 0, 0, 0},       // -
-        {0, 14, 17, 17, 17, 14, 0},   // o
-        {0, 15, 17, 17, 15, 1, 1},    // q
-        {0, 0, 17, 17, 21, 10, 0},    // w
-        {0, 0, 4, 10, 17, 0, 0},      // ^
-        {0, 0, 17, 17, 14, 0, 0},     // u
-        {0, 0, 0, 0, 0, 14, 0},       // _
-        {0, 0, 31, 0, 31, 0, 0},      // =
-        {0, 0, 0, 0, 4, 0, 0},        // .
-        {0, 0, 0, 0, 17, 14, 0},      // smile
+        {0, 14, 31, 31, 31, 14, 0}, {0, 0, 17, 17, 14}, // round eyes, smile
+        {14,17,23,21,23,16,14}, {0,0,0,0,0,31},         // @ _
+        {0,0,0,4,0}, {0,0,17,17,21,10},                 // dot, w
+        {16,12,3,12,16,31}, {1,6,24,6,1,31},           // > <
+        {0,0,4,10,17}, {0,0,14,17}, {0,0,0,0,21,10},   // unhappy, frown, wave
+        {31,4,4,4,4,4,4}, {0,31}, {0,31,17,10,4}, {0,14,17,17,14},
     };
-    static const uint8_t faces[][2] = {{0, 1}, {2, 3}, {5, 6}, {4, 3}, {7, 8}, {0, 9}};
+    static const uint8_t faces[][3] = {
+        {0,1,0}, {2,3,2}, {4,5,4}, {6,8,7}, {4,9,4}, {6,10,7}, {11,3,11}, {12,13,12}, {12,14,12}
+    };
+    if (face == 2) u8g2_DrawStr(g, x + 54, y + 9, "?");
+    if (face == 4) u8g2_DrawLine(g, x + 6, y + 4, x + 4, y + 9);
     for (int side = 0; side < 2; ++side) {
         int edge = x + side * 52, dir = side ? -1 : 1;
         u8g2_DrawVLine(g, edge, y + 6, 10);
@@ -697,15 +705,16 @@ static void sleepy_face(u8g2_t *g, int x, int y, unsigned face)
             u8g2_DrawPixel(g, px, y + 5 - i);
             u8g2_DrawPixel(g, px, y + 16 + i);
         }
-        if (face % 2) {
-            u8g2_DrawVLine(g, edge + dir * 5, y - 4, 6);
-            u8g2_DrawLine(g, edge + dir * 5, y - 4, edge + dir * 12, y + 1);
+        if (face == 2 || face == 4) u8g2_DrawLine(g, edge + dir * 8, y + 2, edge + dir * 13, y - 2);
+        if (face == 7 || face == 3) {
+            u8g2_DrawLine(g, edge, y + 10, edge - dir * 4, y + 11);
+            u8g2_DrawLine(g, edge - dir * 4, y + 11, edge - dir * 9, y + 5);
         }
         for (int i = 0; i < 3; ++i)
             u8g2_DrawLine(g, edge + dir * (5 + i * 3), y + 14, edge + dir * (6 + i * 3), y + 12);
     }
     for (int col = 0; col < 3; ++col) {
-        const uint8_t *rows = glyph[faces[face][col == 1]];
+        const uint8_t *rows = glyph[faces[face][col]];
         for (int i = 0; i < 7; ++i)
             for (int j = 0; j < 5; ++j)
                 if (rows[i] & (16 >> j))
@@ -764,20 +773,39 @@ static void salary_cat_draw(u8g2_t *g, const screen_t *s)
     }
 }
 
-static void screensaver(u8g2_t *g, uint32_t ms)
+static void screensaver(u8g2_t *g, const screen_t *s)
 {
-    unsigned step = ms / 12000;
-    int t = ms % 12000;
-    uint32_t a = point(step), b = point(step + 1);
-    // The face with all three Zs occupies at most 82 x 36 pixels.
-    int x = ((a % 47) * (12000 - t) + (b % 47) * t) / 12000;
-    int y = (((a >> 12) % 29) * (12000 - t) + ((b >> 12) % 29) * t) / 12000;
+    uint32_t ms = s->idle_ms, seed = s->saver_seed;
+    bool face = s->saver == SAVER_FACE;
+    unsigned step = ms / 5000;
+    int t = ms % 5000;
+    uint32_t a = point(step + seed), b = point(step + 1 + seed);
+    int w = face ? 55 : 102, h = face ? 40 : 42;
+    int x = ((a % w) * (5000 - t) + (b % w) * t) / 5000;
+    int y = (((a >> 12) % h) * (5000 - t) + ((b >> 12) % h) * t) / 5000;
+    if (face) {
+        uint8_t selected = s->state == PSU_STATE_ON ? saver_running(s->cfg.saver_mode) : saver_standby(s->cfg.saver_mode);
+        if (selected == SAVER_MIX) step /= 2;
+        // Shuffle each set once per cycle. Reserve the starting face to avoid boundary repeats.
+        uint8_t order[9];
+        for (int i = 0; i < 9; ++i) order[i] = (seed % 9 + i) % 9;
+        uint32_t random = point(seed + step / 9);
+        for (int i = 8; i > 1; --i) {
+            int j = 1 + random % i;
+            uint8_t tmp = order[i];
+            order[i] = order[j];
+            order[j] = tmp;
+            random = point(random);
+        }
+        u8g2_SetFont(g, TINY);
+        sleepy_face(g, x + 10, y + 3, order[step % 9]);
+        return;
+    }
     static const uint8_t lights[] = {1, 3, 7, 6, 4, 0};
     unsigned mask = lights[(ms / 800) % 6];
-    sleepy_face(g, x, y + 14 + (mask == 7 || mask == 6), (ms / 9600) % 6);
     for (int i = 0; i < 3; ++i) {
         if (!(mask & (1 << i))) continue;
-        int left = x + 55 + 6 * i + i * i, top = y + 18 - i * 9, n = 5 + 3 * i;
+        int left = x + 6 * i + i * i, top = y + 18 - i * 9, n = 5 + 3 * i;
         u8g2_DrawHLine(g, left, top, n);
         u8g2_DrawLine(g, left + n - 1, top, left, top + n - 1);
         u8g2_DrawHLine(g, left, top + n - 1, n);
@@ -877,7 +905,7 @@ void screen_draw(u8g2_t *g, const screen_t *s)
     } else if (s->event.kind || s->wifi_notice)
         notice(g, s);
     else if (s->saver) {
-        if (s->saver == SAVER_FACE) screensaver(g, s->idle_ms);
+        if (s->saver == SAVER_FACE || s->saver == SAVER_ZZZ) screensaver(g, s);
         else if (cat_saver(s->saver)) salary_cat_draw(g, s);
         return;
     } else if (s->page != PAGE_HOME)

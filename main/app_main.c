@@ -533,6 +533,7 @@ static void run_controller(deck_settings_t cfg)
         if (alarm_changed || maintenance_changed || wake || now - last_frame >= frame_ms) {
             last_frame = now;
             s.sys = system_info_get();
+            strlcpy(s.uuid, wifi_mgr_id(), sizeof s.uuid);
             s.output_seconds = psu_output_seconds();
             s.shutdown = sched_next_shutdown();
             s.elapsed = now - since;
@@ -565,15 +566,18 @@ static void run_controller(deck_settings_t cfg)
                 prev_brightness = level;
             }
             s.idle_ms = now - activity;
-            s.saver = screen_idle_mode(&s, s_button.down || s_button.clicks || pressed);
+            uint8_t mode = screen_idle_mode(&s, s_button.down || s_button.clicks || pressed);
+            if (!s.saver && mode) s.saver_seed = now ^ (uint32_t)esp_timer_get_time();
+            s.saver = mode;
             if (s.saver) {
                 s.idle_ms -= cfg.saver_s * 1000u;
-                level = cat_saver(s.saver) ? 18 : s.saver == SAVER_FACE ? 8 : 0;
+                level = s.saver == SAVER_BLANK ? 0 : 1;
             }
             if (s.popup && s.alarm == (0x10000u | PSU_FAULT_AC_LOST) && !s.ac_ok) level = 8;
             else if (s.popup && level < 35) level = 35;
-            if (!s.saver && !s.popup && !s.maintenance && cfg.dim_s && now - activity >= cfg.dim_s * 1000u && level > 8)
-                level = 8;
+            if (!s.saver && !s.popup && !s.maintenance && !s.event.kind && !s.wifi_notice &&
+                cfg.dim_s && now - activity >= cfg.dim_s * 1000u && level > 1)
+                level = 1;
             ui_submit(&s, level);
         }
         led_update(now);

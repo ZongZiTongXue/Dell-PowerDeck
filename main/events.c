@@ -21,10 +21,25 @@ void events_init(void)
     if (nvs_open("d495e", NVS_READONLY, &h) != ESP_OK) return;
     for (int i = 0; i < 2; ++i) {
         size_t n = sizeof lists[i];
-        if (nvs_get_blob(h, keys[i], &lists[i], &n) != ESP_OK || n != sizeof lists[i] ||
-            lists[i].count > EVENT_COUNT) memset(&lists[i], 0, sizeof lists[i]);
+        bool ok = nvs_get_blob(h, keys[i], &lists[i], &n) == ESP_OK;
+        // v3.4 stored 20 records followed by a byte count and 3 padding bytes.
+        if (ok && n == 20 * sizeof(event_t) + 4) {
+            uint8_t count = ((uint8_t *)&lists[i])[20 * sizeof(event_t)];
+            memset(lists[i].rows + 20, 0, sizeof lists[i] - 20 * sizeof(event_t));
+            lists[i].count = count <= 20 ? count : 0;
+        } else if (!ok || n != sizeof lists[i] || lists[i].count > EVENT_COUNT) {
+            memset(&lists[i], 0, sizeof lists[i]);
+        }
     }
     nvs_close(h);
+}
+
+void events_clear(bool errors)
+{
+    taskENTER_CRITICAL(&lock);
+    memset(&lists[errors], 0, sizeof lists[errors]);
+    changed[errors] = ++rev;
+    taskEXIT_CRITICAL(&lock);
 }
 
 uint32_t events_revision(void)
@@ -46,13 +61,13 @@ void events_read(bool errors, event_list_t *out)
 void events_flush(uint32_t now)
 {
     for (int i = 0; i < 2; ++i) {
-        if (last_write[i] && now - last_write[i] < 3000) continue;
-        event_list_t copy;
+        static event_list_t copy; // Single writer, keep the larger journal off its stack.
         taskENTER_CRITICAL(&lock);
         uint32_t id = changed[i];
-        if (id != saved[i]) copy = lists[i];
+        bool pending = id != saved[i] && (!lists[i].count || !last_write[i] || now - last_write[i] >= 3000);
+        if (pending) copy = lists[i];
         taskEXIT_CRITICAL(&lock);
-        if (id == saved[i]) continue;
+        if (!pending) continue;
         last_write[i] = now;
         nvs_handle_t h;
         if (nvs_open("d495e", NVS_READWRITE, &h) != ESP_OK) continue;

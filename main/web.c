@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
@@ -195,41 +196,67 @@ static esp_err_t api_screen(httpd_req_t *req)
 
 static uint32_t boot_id;
 
+static void event_json(cJSON *item, const event_t *e, bool errors)
+{
+    cJSON_AddNumberToObject(item, "utc", e->utc);
+    if (e->kind == EV_ALARM) {
+        alarm_info_t a = alarm_info(e->id);
+        cJSON_AddStringToObject(item, "code", a.id);
+        cJSON_AddStringToObject(item, "title", a.reason);
+        return;
+    }
+    char title[32], detail[96], code[12];
+    event_text(e, title, detail);
+    snprintf(code, sizeof code, "%c%03u", errors ? 'E' : 'A', 800 + e->kind);
+    cJSON_AddStringToObject(item, "code", code);
+    cJSON_AddStringToObject(item, "title", title);
+    cJSON_AddStringToObject(item, "detail", detail);
+    if (e->kind == EV_CONDITION || e->kind == EV_FAN) {
+        cJSON_AddNumberToObject(item, "task", e->id);
+        cJSON_AddNumberToObject(item, "value", e->measured);
+        cJSON_AddNumberToObject(item, "duration", e->duration);
+        cJSON_AddNumberToObject(item, "duration_unit", e->unit);
+        if (e->kind == EV_FAN) cJSON_AddNumberToObject(item, "fan", e->fan);
+    }
+}
+
+// Bound memory use even when both 50-entry lists are full.
 static esp_err_t api_events(httpd_req_t *req)
 {
-    cJSON *r = cJSON_CreateObject();
-    cJSON_AddNumberToObject(r, "revision", events_revision());
+    char buf[512];
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    snprintf(buf, sizeof buf, "{\"revision\":%lu,\"actions\":[", (unsigned long)events_revision());
+    if (httpd_resp_sendstr_chunk(req, buf) != ESP_OK) return ESP_FAIL;
     for (int errors = 0; errors <= 1; errors++) {
         event_list_t list;
         events_read(errors, &list);
-        cJSON *rows = cJSON_AddArrayToObject(r, errors ? "errors" : "actions");
+        if (errors && httpd_resp_sendstr_chunk(req, "],\"errors\":[") != ESP_OK) return ESP_FAIL;
         for (unsigned i = 0; i < list.count; i++) {
-            const event_t *e = &list.rows[i];
             cJSON *item = cJSON_CreateObject();
-            cJSON_AddItemToArray(rows, item);
-            cJSON_AddNumberToObject(item, "utc", e->utc);
-            if (e->kind == EV_ALARM) {
-                alarm_info_t a = alarm_info(e->id);
-                cJSON_AddStringToObject(item, "code", a.id);
-                cJSON_AddStringToObject(item, "title", a.reason);
-                continue;
-            }
-            char title[32], detail[96], code[12];
-            event_text(e, title, detail);
-            snprintf(code, sizeof code, "%c%03u", errors ? 'E' : 'A', 800 + e->kind);
-            cJSON_AddStringToObject(item, "code", code);
-            cJSON_AddStringToObject(item, "title", title);
-            cJSON_AddStringToObject(item, "detail", detail);
-            if (e->kind == EV_CONDITION || e->kind == EV_FAN) {
-                cJSON_AddNumberToObject(item, "task", e->id);
-                cJSON_AddNumberToObject(item, "value", e->measured);
-                cJSON_AddNumberToObject(item, "duration", e->duration);
-                cJSON_AddNumberToObject(item, "duration_unit", e->unit);
-                if (e->kind == EV_FAN) cJSON_AddNumberToObject(item, "fan", e->fan);
-            }
+            if (!item) return ESP_FAIL;
+            event_json(item, &list.rows[i], errors);
+            buf[0] = ',';
+            bool ok = cJSON_PrintPreallocated(item, buf + 1, sizeof buf - 1, false);
+            cJSON_Delete(item);
+            if (!ok || httpd_resp_sendstr_chunk(req, i ? buf : buf + 1) != ESP_OK) return ESP_FAIL;
         }
     }
-    return send_json(req, r);
+    if (httpd_resp_sendstr_chunk(req, "]}") != ESP_OK) return ESP_FAIL;
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static esp_err_t api_clear_events(httpd_req_t *req)
+{
+    char buf[64];
+    if (read_body(req, buf, sizeof buf) < 0) return send_err(req, "请选择日志类型");
+    cJSON *j = cJSON_Parse(buf);
+    const char *group = j ? jstr(j, "group", "") : "";
+    bool errors = !strcmp(group, "errors"), valid = errors || !strcmp(group, "actions");
+    cJSON_Delete(j);
+    if (!valid) return send_err(req, "请选择日志类型");
+    events_clear(errors);
+    return send_ok(req);
 }
 
 static esp_err_t api_status(httpd_req_t *req)
@@ -344,6 +371,7 @@ static esp_err_t api_status(httpd_req_t *req)
     add_sample(r, "peak", d.peak);
     add_sample(r, "energy", d.energy_wh);
     add_sample(r, "energy_ah", d.energy_ah);
+    add_sample(r, "input_wh", d.input_wh);
     cJSON_AddStringToObject(r, "mfr_id", d.mfr_id);
     cJSON_AddStringToObject(r, "mfr_model", d.mfr_model);
     cJSON_AddStringToObject(r, "mfr_rev", d.mfr_rev);
@@ -384,6 +412,8 @@ static esp_err_t api_status(httpd_req_t *req)
     cJSON_AddNumberToObject(r, "uptime", sys.uptime);
     cJSON_AddNumberToObject(r, "time", (double)time(NULL));
     cJSON_AddNumberToObject(r, "free_heap", sys.free_heap);
+    cJSON_AddNumberToObject(r, "min_heap", esp_get_minimum_free_heap_size());
+    cJSON_AddNumberToObject(r, "largest_heap", heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     return send_json(req, r);
 }
 
@@ -447,7 +477,7 @@ static esp_err_t api_cooling(httpd_req_t *req)
              cooling_byte(cJSON_GetArrayItem(speed, i), &next.speed[i]);
     }
     cJSON_Delete(j);
-    if (!ok || !cooling_valid(&next)) return send_err(req, "温度须依次升高，风扇比例须为 1–100%");
+    if (!ok || !cooling_valid(&next)) return send_err(req, "温度固定为 10–100 ℃，每隔 10 ℃ 一点，风扇比例须为 1–100%");
     if (!settings_lock()) return send_err(req, "设备忙，请重试");
     bool saved = cooling_save(&next);
     if (saved) sched_fan_resume();
@@ -484,6 +514,31 @@ static esp_err_t api_fan(httpd_req_t *req)
     if (result != ESP_OK) return send_err(req, standby ? "待机指令未确认，电源可能不支持待机调速。"
                                                      : "电源未确认 0x3B 风扇命令，请检查 PMBus 和电源告警。");
     return send_ok(req);
+}
+
+static esp_err_t api_factory_reset(httpd_req_t *req)
+{
+    char body[64];
+    if (read_body(req, body, sizeof body) < 0) return send_err(req, "需要确认重置");
+    cJSON *j = cJSON_Parse(body);
+    bool confirmed = cJSON_IsObject(j) && !strcmp(jstr(j, "confirm", ""), "RESET");
+    cJSON_Delete(j);
+    if (!confirmed) return send_err(req, "请输入 RESET 确认");
+    if (!psu_maintenance_begin(MAINT_REBOOT)) return send_err(req, "请先关闭输出并清除故障");
+    if (!settings_lock()) {
+        psu_maintenance_end();
+        return send_err(req, "设备忙，请重试");
+    }
+    if (!settings_factory_reset()) {
+        settings_unlock();
+        psu_maintenance_end();
+        return send_err(req, "重置失败，请检查配置存储");
+    }
+    // Keep the settings lock through restart so pending tasks and logs cannot repopulate NVS.
+    send_ok(req);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
+    return ESP_OK;
 }
 
 static esp_err_t api_reboot(httpd_req_t *req)
@@ -533,7 +588,9 @@ static esp_err_t api_settings_get(httpd_req_t *req)
     }
     cJSON_AddBoolToObject(r, "ap_enabled", c->ap_enabled);
     cJSON_AddBoolToObject(r, "keep_ap", c->keep_ap);
-    cJSON_AddStringToObject(r, "ap_ssid", c->ap_ssid);
+    char ap_name[33];
+    wifi_mgr_configured_name(ap_name);
+    cJSON_AddStringToObject(r, "ap_ssid", ap_name);
     cJSON_AddStringToObject(r, "ap_pass_set", c->ap_pass[0] ? "yes" : "");
     cJSON_AddNumberToObject(r, "brightness", c->brightness);
     cJSON_AddBoolToObject(r, "auto_power_on", deck.boot_mode == POWER_START);
@@ -552,12 +609,6 @@ static esp_err_t api_settings_post(httpd_req_t *req)
         return send_err(req, "busy");
     }
     deck_settings_t old_deck = deck_get(), next_deck = old_deck;
-    double suffix = jnum(j, "suffix_len", old_deck.suffix_len);
-    if (suffix != 0 && suffix != 3 && suffix != 4 && suffix != 6 && suffix != 12) {
-        settings_unlock();
-        cJSON_Delete(j);
-        return send_err(req, "无效的热点后缀");
-    }
     cJSON *tx = cJSON_GetObjectItem(j, "tx_dbm");
     cJSON *eco = cJSON_GetObjectItem(j, "standby_eco");
     if ((tx && (!cJSON_IsNumber(tx) || tx->valuedouble != tx->valueint || !radio_power_valid(tx->valueint))) ||
@@ -568,7 +619,6 @@ static esp_err_t api_settings_post(httpd_req_t *req)
     }
     if (tx) next_deck.tx_dbm = tx->valueint;
     if (eco) next_deck.standby_eco = cJSON_IsTrue(eco);
-    next_deck.suffix_len = (uint8_t)suffix;
     app_settings_t next = *settings_get();
     app_settings_t *c = &next;
     cJSON *v;
@@ -592,8 +642,15 @@ static esp_err_t api_settings_post(httpd_req_t *req)
         }
         c->keep_ap = false;
     }
-    if ((v = cJSON_GetObjectItem(j, "ap_ssid")) && cJSON_IsString(v))
-        strlcpy(c->ap_ssid, v->valuestring, sizeof(c->ap_ssid));
+    if ((v = cJSON_GetObjectItem(j, "ap_ssid"))) {
+        if (!cJSON_IsString(v) || !*v->valuestring || strlen(v->valuestring) > 32) {
+            settings_unlock();
+            cJSON_Delete(j);
+            return send_err(req, "热点名称需为 1–32 字节");
+        }
+        next_deck.suffix_len = 0;
+        strlcpy(c->ap_ssid, strcmp(v->valuestring, wifi_mgr_id()) ? v->valuestring : "", sizeof c->ap_ssid);
+    }
     if ((v = cJSON_GetObjectItem(j, "ap_pass")) && cJSON_IsString(v))
         strlcpy(c->ap_pass, v->valuestring, sizeof(c->ap_pass));
     if ((v = cJSON_GetObjectItem(j, "brightness")) && cJSON_IsNumber(v)) {
@@ -609,9 +666,8 @@ static esp_err_t api_settings_post(httpd_req_t *req)
     bool entering_offline = !c->ap_enabled && !c->wifi_enabled &&
                             (settings_get()->ap_enabled || settings_get()->wifi_enabled);
     if ((entering_offline && !cJSON_IsTrue(cJSON_GetObjectItem(j, "confirm_offline"))) ||
-        (!c->ap_enabled && c->wifi_enabled && !*c->router.ssid) || !*c->ap_ssid ||
+        (!c->ap_enabled && c->wifi_enabled && !*c->router.ssid) ||
         (*c->ap_pass && (strlen(c->ap_pass) < 8 || strlen(c->ap_pass) > 63)) ||
-        strlen(c->ap_ssid) + (suffix ? suffix + 1 : 0) > 32 || strlen(jstr(j, "ap_ssid", "")) > 32 ||
         strlen(jstr(j, "sta_ssid", "")) > 32 || strlen(jstr(j, "sta_pass", "")) > 63) {
         settings_unlock();
         cJSON_Delete(j);
@@ -639,11 +695,11 @@ static esp_err_t api_deck_get(httpd_req_t *req)
     cJSON *r = cJSON_CreateObject();
 #define FIELD(k) add_sample(r, #k, d.k)
     FIELD(style);
+    FIELD(oled_color);
     FIELD(start_page);
     FIELD(click);
     FIELD(double_click);
     FIELD(triple_click);
-    FIELD(suffix_len);
     FIELD(hold_ms);
     FIELD(cycle_s);
     FIELD(dim_s);
@@ -718,6 +774,7 @@ static esp_err_t api_deck_post(httpd_req_t *req)
         continue;                                                                                            \
     }
         SET_FIELD(style);
+        SET_FIELD(oled_color);
         SET_FIELD(start_page);
         SET_FIELD(click);
         SET_FIELD(double_click);
@@ -899,9 +956,9 @@ static esp_err_t api_cond_add(httpd_req_t *req)
     double unit = jnum(j, "duration_unit", HOLD_MINUTES);
     double threshold = jnum(j, "threshold", NAN);
     bool valid_source = (domain == CDOM_INPUT || domain == CDOM_OUTPUT)
-                            ? (quantity >= 0 && quantity <= 1)
+                            ? (quantity >= 0 && quantity <= (domain == CDOM_INPUT ? CQUANT_KWH : CQUANT_RPM))
                             : (domain == CDOM_THERMAL && quantity >= CTHERM_MEAN && quantity <= CTHERM_CHIP);
-    if (!valid_source || cmp < 0 || cmp > 1 || action < CACTION_SHUTDOWN || action > CACTION_FAN ||
+    if (!valid_source || cmp < 0 || cmp > CCMP_GT || action < CACTION_SHUTDOWN || action > CACTION_FAN ||
         !isfinite(unit) || unit < 0 || unit > HOLD_HOURS || floor(unit) != unit ||
         !isfinite(duration) || duration < 0 || duration > (unit == HOLD_HOURS ? 1000 : 60000) ||
         floor(duration) != duration ||
@@ -1378,6 +1435,7 @@ esp_err_t web_start(void)
     reg("/api/deck", HTTP_POST, api_deck_post);
     reg("/api/status", HTTP_GET, api_status);
     reg("/api/events", HTTP_GET, api_events);
+    reg("/api/events/clear", HTTP_POST, api_clear_events);
     reg("/api/settings", HTTP_GET, api_settings_get);
     reg("/api/settings", HTTP_POST, api_settings_post);
     reg("/api/power", HTTP_POST, api_power);
@@ -1385,6 +1443,7 @@ esp_err_t web_start(void)
     reg("/api/fan", HTTP_POST, api_fan);
     reg("/api/cooling", HTTP_POST, api_cooling);
     reg("/api/reboot", HTTP_POST, api_reboot);
+    reg("/api/factory-reset", HTTP_POST, api_factory_reset);
     reg("/api/tasks", HTTP_GET, api_tasks_get);
     reg("/api/tasks/period/add", HTTP_POST, api_period_add);
     reg("/api/tasks/period/delete", HTTP_POST, api_period_delete);

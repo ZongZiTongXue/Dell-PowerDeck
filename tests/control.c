@@ -118,7 +118,7 @@ bool settings_lock(void)
 void settings_unlock(void)
 {
 }
-static cooling_t cool = {.fixed = 60, .temp = {20, 30, 35, 40, 50, 55, 60, 70, 85}, .speed = {35, 35, 40, 45, 60, 70, 80, 100, 100}};
+static cooling_t cool = {.fixed = 60, .temp = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100}, .speed = {35, 35, 35, 45, 60, 80, 100, 100, 100, 100}};
 const cooling_t *cooling_get(void) { return &cool; }
 static int writes, command;
 static bool fail_fan;
@@ -401,6 +401,61 @@ int main(void)
     assert(psu_ctrl_request_on());
     advance(110);
     assert(psu_ctrl_state() == PSU_STATE_ON);
+    sched_init();
+    cfg.cond_count = 1;
+    cfg.cond_tasks[0] = (cond_task_t){.domain = CDOM_THERMAL, .quantity = CTHERM_CHIP, .enabled = true,
+        .compare = CCMP_GT, .action = CACTION_FAN, .fan_percent = 50, .threshold = 55,
+        .duration = 10, .duration_unit = HOLD_SECONDS};
+    mock_chip_temp = 55;
+    sched_tick(1000, &pm, true);
+    sched_tick(11000, &pm, true);
+    assert(!fan.rule);
+    mock_chip_temp = 55.1f;
+    sched_tick(12000, &pm, true);
+    sched_tick(21000, &pm, true);
+    assert(!fan.rule);
+    sched_tick(22000, &pm, true);
+    assert(fan.rule && command == 50 && last_event.metric == (EVENT_CHIP_TEMP | EVENT_GT));
+    mock_chip_temp = 55;
+    sched_tick(23000, &pm, true);
+    assert(!fan.rule && command == 0);
+    pmbus_data_t measured = pm;
+    measured.val[VIN] = 230;
+    measured.val[VOUT] = 12;
+    measured.val[POUT] = 120;
+    measured.val[PIN_W] = 140;
+    measured.val[IOUT] = 10;
+    measured.val[FAN1] = 18300;
+    measured.energy_wh = 500;
+    measured.input_wh = 750;
+    measured.energy_ah = 42;
+    measured.load = 25;
+    measured.efficiency = 86;
+    const float output[] = {12, 500, .5f, 42, 25, 86, 18300};
+    const float input[] = {230, 750, .75f};
+    cond_task_t probe = {0};
+    for (int i = CQUANT_VOLTAGE; i <= CQUANT_RPM; ++i) {
+        probe.quantity = i;
+        probe.domain = CDOM_OUTPUT;
+        assert(condition_value(&probe, &measured, NAN) == output[i-CQUANT_VOLTAGE]);
+        probe.domain = CDOM_INPUT;
+        if (i <= CQUANT_KWH) assert(condition_value(&probe, &measured, NAN) == input[i-CQUANT_VOLTAGE]);
+        else assert(isnan(condition_value(&probe, &measured, NAN)));
+    }
+    probe.domain = CDOM_OUTPUT;
+    probe.quantity = CQUANT_VOLTAGE;
+    measured.vout_estimated = true;
+    assert(isnan(condition_value(&probe, &measured, NAN)));
+    cfg.cond_tasks[0].domain = CDOM_OUTPUT;
+    cfg.cond_tasks[0].quantity = CQUANT_KWH;
+    cfg.cond_tasks[0].threshold = .35f;
+    cfg.cond_tasks[0].duration = 0;
+    sched_tick(24000, &measured, true);
+    assert(fan.rule && last_event.measured == .5f && last_event.metric == ((EVENT_OUTPUT_V + 2) | EVENT_GT));
+    measured.val[POUT] = NAN;
+    sched_tick(25000, &measured, true);
+    assert(!fan.rule && command == 0);
+    puts("PASS strict >55 C for 10s, 50% fan, extended metrics, invalidation and log encoding");
     puts("PASS chip temperature, missing samples, fan rollback and shutdown");
     puts("PASS fan policy, interpolation, sensor fallback, overlapping rules, duration, manual and retry");
     sched_init();

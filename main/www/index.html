@@ -208,7 +208,13 @@
                 <h2>运行状态</h2>
                 <i data-icon="pulse"></i>
               </div>
-              <div id="signals"></div>
+              <div id="signals">
+                <div id="signalRows"></div>
+                <div class="sessionStats">
+                  <span><small id="sessionTitle">本次输出时长</small><b id="sessionTime">—</b></span>
+                  <span title="按开机以来的交流输入功率积分"><small>交流用电</small><b><span id="inputKwh">—</span> 度</b></span>
+                </div>
+              </div>
             </article>
           </div>
           <div class="grid two">
@@ -249,6 +255,8 @@
                   >单位<select id="energyUnitChoice" aria-label="能效电量单位">
                     <option value="Wh">Wh</option>
                     <option value="Ah">Ah</option>
+                    <option value="kWh">度</option>
+                    <option value="auto">自动轮换</option>
                   </select></label
                 >
               </div>
@@ -323,11 +331,11 @@
                   <svg
                     id="curvePlot"
                     role="img"
-                    aria-label="温度与风扇比例曲线，拖动节点或在下方输入数值"
+                    aria-label="温度与风扇比例曲线，上下拖动节点或在下方输入转速比例"
                   ></svg>
                   <div id="pointInputs"></div>
                   <div class="row spread">
-                    <small>拖动节点或输入数值</small
+                    <small>上下拖动或输入转速比例（%）</small
                     ><button type="button" class="text" id="resetCurve">恢复示例</button>
                   </div>
                 </div>
@@ -378,13 +386,19 @@
               <article class="panel">
                 <h2>显示设置</h2>
                 <div class="fields" id="visuals"></div>
+                <p>空闲调暗会把亮度降至 1%。常亮模式保留仪表，关闭调暗可保持原亮度。</p>
+                <details class="moreSettings">
+                  <summary>屏幕规格</summary>
+                  <div id="panelColor" class="fields"></div>
+                  <p>按实物选择配色，适用于网页镜像、风格卡片和屏保预览。面板发光颜色由硬件决定。</p>
+                </details>
               </article>
               <article class="panel">
                 <h2>BOOT 按键</h2>
                 <div class="fields" id="keys"></div>
                 <p>
                   单击下一页，双击上一页，三击换风格。默认长按 2
-                  秒开关输出，进度显示在黄色顶栏。故障时长按只清除锁存，再次长按才启动。弹窗出现时，单击收起，双击进入诊断。
+                  秒开关输出，进度显示在顶栏。故障时长按只清除锁存，再次长按才启动。弹窗出现时，单击收起，双击进入诊断。
                 </p>
               </article>
             </div>
@@ -394,7 +408,7 @@
                 <div>
                   <div class="fields" id="idleFields"></div>
                   <p>待机和输出共用无操作时长。熄屏不影响输出，单击 BOOT 唤醒，告警自动亮屏。</p>
-                  <p>半屏漫游可进入顶部黄色区域。轮换模式每 12 秒切换月薪喵和颜文字。</p>
+                  <p>半屏漫游可移动到整个屏幕。颜文字每 5 秒换一张。轮换模式下，半屏月薪喵和颜文字各显示 5 秒。流水 zzZ 可单独选择。</p>
                 </div>
                 <div class="idlePreview">
                   <div class="row spread">
@@ -404,7 +418,7 @@
                       <button type="button" data-idle="saver_on" aria-pressed="false">输出</button>
                     </div>
                   </div>
-                  <canvas id="idleCanvas" width="128" height="64" aria-label="双色 OLED 屏保预览"></canvas>
+                  <canvas id="idleCanvas" width="128" height="64" aria-label="OLED 屏保预览"></canvas>
                   <small id="idleCaption"></small>
                 </div>
               </div>
@@ -442,7 +456,7 @@
                   name="duration"
                   value="30" /></label>
               <label>单位<select name="unit"><option value="1">秒</option><option value="60" selected>分钟</option><option value="3600">小时</option></select></label>
-              <button class="primary">开始倒计时</button><button type="button" id="cancel">取消</button>
+              <button class="primary" id="countAction">开始倒计时</button>
             </form>
           </article>
           <div class="grid two">
@@ -461,10 +475,12 @@
             </article>
             <article class="panel">
               <h2>条件联动</h2>
-              <p>输出运行时按功率、电流或温度触发。持续时间填 0 在首次满足条件时触发。自动关机后，单击面板按键收起原因。</p>
+              <p>输出运行时监测电压、电流、功率、电量、温度、负载率、效率或风扇转速。持续时间填 0 即时触发。</p>
               <form id="condition">
                 <div class="fields" id="conditional"></div>
                 <div id="condSummary" class="ruleHint"></div>
+                <p id="energyRuleNote" hidden>电量与容量从控制板开机起累计，重启清零。关断输出后仍保留累计值，再次开启时可能再次触发。</p>
+                <p id="voltageRuleNote" hidden>带 ~ 的估算电压不触发联动。请先检查输出电压来源。</p>
                 <p id="chipRuleNote" hidden>ESP32-C3 芯片温度每 2 秒采样一次，可设 −10 至 80 ℃。读数无效时重新计时。电源平均温度只统计 T1–T3。</p>
                 <button>添加条件任务</button>
               </form>
@@ -533,10 +549,11 @@
               <button id="errTab" aria-pressed="true">故障与告警</button>
               <button id="actTab" aria-pressed="false">自动化与恢复</button>
             </div></div>
-            <p>每类保留最近 20 条 · 北京时间 · 未校时时仅记录事件</p>
+            <p>每类保留最近 50 条 · 北京时间 · 未校时时仅记录事件</p>
             <div class="row journalTools">
               <button id="exportLog"><i data-icon="download"></i>导出当前 CSV</button>
               <button id="exportAll"><i data-icon="download"></i>导出全部 CSV</button>
+              <button id="clearLog"><i data-icon="trash"></i>清空当前日志</button>
             </div>
             <div id="journalRows" aria-live="polite"></div>
           </article>
@@ -544,33 +561,36 @@
         <section id="settings" hidden>
           <div class="grid two">
             <article class="panel">
-              <h2>电源与通信</h2>
+              <h2>电源设置</h2>
               <form id="advanced">
-                <div class="fields" id="profileFields"></div>
-                <div class="ratingBox">
-                  <div class="row spread"><label for="ratedWatts">额定功率（W）</label><strong id="ratingNow">等待读取</strong></div>
-                  <div class="ratingControls">
-                    <input id="ratedWatts" name="rated_w" type="number" min="0" max="10000" step="1" required aria-describedby="ratingHelp">
-                    <div id="ratingOptions" role="group" aria-label="额定功率预设">
-                      <button type="button" value="0">自动</button>
-                      <button type="button" value="495">495</button>
-                      <button type="button" value="750">750</button>
-                      <button type="button" value="1100">1100</button>
-                    </div>
-                  </div>
-                  <p id="ratingHelp">填 0 自动识别。开启扩展采样后优先读电源上报值，读不到时参考已知型号。也可按铭牌填入 1–10000 W，仅用于显示和计算负载率。</p>
-                </div>
-                <p id="limitNote"></p>
-                <p>最长输出时间填 0 可取消限制，最大 10080 分钟。到点关断，不依赖网络。</p>
-                <p>
-                  电压自动解码优先识别 D495E-S1。带 ~
-                  的读数为推测值，仅供参考。请在待机时核对型号并选择解码方式。地址修改需重启，扩展读取可能引起不支持命令告警。
-                </p>
                 <h3 class="bootTitle"><i data-icon="power"></i>上电与恢复</h3>
                 <div class="fields" id="bootFields"></div>
                 <p class="bootHint" id="bootHint" aria-live="polite"></p>
                 <p>Fast Boot 跳过 Loading，保留按键和安全检查。带输出自检会短暂接通负载，启用后优先执行完整自检。</p>
                 <p>控制板不断电时，启用 AC 恢复可回到原先的待机或运行状态。两次自动启动至少间隔 30 秒。整机断电按上电策略执行。过流和疑似短路保持锁定。</p>
+                <details class="moreSettings" id="advancedOptions">
+                  <summary>高级设置 · 电源与通信</summary>
+                  <div class="fields" id="profileFields"></div>
+                  <div class="ratingBox">
+                    <div class="row spread"><label for="ratedWatts">额定功率（W）</label><strong id="ratingNow">等待读取</strong></div>
+                    <div class="ratingControls">
+                      <input id="ratedWatts" name="rated_w" type="number" min="0" max="10000" step="1" required aria-describedby="ratingHelp">
+                      <div id="ratingOptions" role="group" aria-label="额定功率预设">
+                        <button type="button" value="0">自动</button>
+                        <button type="button" value="495">495</button>
+                        <button type="button" value="750">750</button>
+                        <button type="button" value="1100">1100</button>
+                      </div>
+                    </div>
+                    <p id="ratingHelp">填 0 自动识别。开启扩展采样后优先读电源上报值，读不到时参考已知型号。也可按铭牌填入 1–10000 W，仅用于显示和计算负载率。</p>
+                  </div>
+                  <p id="limitNote"></p>
+                  <p>最长输出时间填 0 可取消限制，最大 10080 分钟。到点关断，不依赖网络。</p>
+                  <p>
+                    电压自动解码优先识别 D495E-S1。带 ~
+                    的读数为推测值，仅供参考。请在待机时核对型号并选择解码方式。地址修改需重启，扩展读取可能引起不支持命令告警。
+                  </p>
+                </details>
                 <button class="primary">保存电源配置</button>
               </form>
             </article>
@@ -592,7 +612,8 @@
               <form id="network">
                 <div class="fields" id="wifi"></div>
                 <p id="modeHint" class="modeHint"></p>
-                <p id="namePreview"></p>
+                <div class="row spread wrap"><p id="namePreview"></p><button type="button" id="resetSSID">恢复默认热点名</button></div>
+                <p>默认名称为电源型号和 MAC 后四位。修改热点名不会改变 UUID。保存并重启后生效。</p>
                 <p>
                   扫描或手动输入名称后保存即可添加。已有 Wi-Fi 留空密码不变，新网络留空表示开放。网络和发射上限在重启面板后生效。
                 </p>
@@ -657,6 +678,14 @@
               <button>保存校准</button>
             </form>
           </article>
+          <article class="panel resetPanel">
+            <h2>恢复出厂设置</h2>
+            <p>仅限待机时操作。清除 Wi-Fi、后台密码、任务、校准、日志和个性化设置，保留设备 UUID 与当前固件。重启后热点将开放，请及时重新设置密码。</p>
+            <form id="factoryForm" class="row wrap">
+              <label>输入 RESET 确认<input name="confirmation" required pattern="RESET" autocomplete="off" placeholder="RESET" maxlength="5" /></label>
+              <button class="danger" id="factoryReset">恢复出厂设置</button>
+            </form>
+          </article>
         </section>
         <section id="about" hidden>
           <div class="grid two">
@@ -693,6 +722,9 @@
               <div>最高温度<b id="chipHigh">—</b></div>
             </div>
             <div class="row wrap"><small id="chipResult" role="status"></small></div>
+            <p>芯片内部温度通常高于室温。Wi-Fi 收发、运算负载、附近电源发热和通风都会影响读数。50 多 ℃ 本身不能说明过热，建议与相同室温下的待机读数对比。固件采样范围为 −10 至 80 ℃，这不是安全温度上限。</p>
+            <p>若温度持续上升，请检查风道。输出运行时可设置联动，例如芯温高于 55 ℃ 持续 10 秒，风扇目标至少 50%。</p>
+            <button type="button" id="chipBoost" class="text">填入芯温联动示例 <i data-icon="arrow"></i></button>
           </article>
         </section>
         <section id="firmware" hidden>

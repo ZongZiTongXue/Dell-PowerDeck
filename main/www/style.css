@@ -496,9 +496,21 @@ em {
 #thermal {
   margin-top: 10px;
 }
-.signals .kv:last-child {
-  padding-bottom: 0;
+.sessionStats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid var(--edge);
+  padding-top: 10px;
+  gap: 8px;
 }
+.sessionStats > span { display: grid; gap: 4px; color: var(--muted); }
+.sessionStats > span:last-child { text-align: right; }
+.sessionStats b { color: var(--ink); font-size: 14px; }
+.sessionStats b, [data-value], .kv b, .rpm b, #fanSpeed { font-variant-numeric: tabular-nums; }
+#factoryForm { align-items: end; justify-content: space-between; }
+#factoryForm input { max-width: 200px; }
+#factoryForm button, #countAction { margin-left: auto; }
+#countAction { min-width: 112px; }
 .ok {
   color: var(--green) !important;
 }
@@ -1060,7 +1072,7 @@ dialog .row {
   .reading b {
     font-size: 23px;
   }
-  #signals,
+  #signalRows,
   .three {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1085,10 +1097,10 @@ dialog .row {
     min-height: 28px;
     gap: 3px;
   }
-  #signals .kv:last-child {
+  #signalRows .kv:first-child:nth-last-child(odd) {
     grid-column: 1 / -1;
   }
-  #signals .kv:nth-child(even) {
+  #signalRows .kv:nth-last-child(odd):not(:first-child) {
     justify-content: end;
     gap: 10px;
   }
@@ -1499,7 +1511,7 @@ label {
   border-right: 1.6px solid currentColor;
   border-bottom: 1.6px solid currentColor;
   transform: rotate(45deg);
-  margin: 0 3px 3px;
+  margin: 0 5px 3px 2px;
   transition: transform 0.18s;
 }
 .choice[aria-expanded='true']:after {
@@ -1907,11 +1919,23 @@ label {
   margin-right: 4px;
 }
 .strategy {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 4px;
-  border-radius: 12px;
+  border-radius: 999px;
   background: var(--bg);
+}
+.strategy::before {
+  content: '';
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 8px) / 3);
+  border-radius: 999px;
+  background: var(--paper);
+  box-shadow: 0 2px 7px #15264215;
+  transform: translateX(calc(var(--mode, 0) * 100%));
+  transition: transform .28s cubic-bezier(.2,.75,.2,1);
 }
 .strategy label {
   position: relative;
@@ -1931,13 +1955,13 @@ label {
   text-align: center;
   padding: 10px 0;
   font-weight: 600;
-  border-radius: 9px;
+  border-radius: 999px;
+  transition: color .2s;
   color: var(--muted);
 }
-.strategy input:checked + span {
-  color: var(--blue);
-  background: var(--paper);
-  box-shadow: 0 2px 7px #15264215;
+.strategy input:checked + span { color: var(--blue); }
+@media (prefers-reduced-motion: reduce) {
+  .strategy::before, .strategy span { transition: none; }
 }
 .strategy input:focus-visible + span {
   outline: 2px solid var(--blue);
@@ -1948,7 +1972,7 @@ label {
   gap: 18px;
   align-items: end;
 }
-#curveBlock label {
+#curveBlock > .row > label {
   width: min(52%, 200px);
 }
 .estimate {
@@ -1985,11 +2009,12 @@ label {
 .fastBoot svg { color: #efa619; }
 #pointInputs {
   display: grid;
-  grid-template-columns: 22px repeat(9, minmax(0, 1fr));
+  grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 8px;
   align-items: center;
   color: var(--muted);
 }
+#pointInputs label { display: grid; gap: 5px; text-align: center; font-size: 12px; min-width: 0; }
 #pointInputs input {
   text-align: center;
   padding: 4px 0;
@@ -2173,7 +2198,7 @@ label {
   }
   #pointInputs {
     gap: 4px;
-    grid-template-columns: 18px repeat(9, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
   .estimate b {
     font-size: 13px;
@@ -2279,4 +2304,22 @@ label {
 #routers > button { border-style: dashed; color: var(--blue); }
 @media (max-width: 760px) {
   .idleLayout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+
+.moreSettings { margin-top: 14px; border-top: 1px solid var(--edge); }
+.moreSettings summary { padding: 14px 0; cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 600; }
+.moreSettings[open] summary { color: var(--blue); }
+#clearLog { color: var(--red); }
+#resetSSID { margin-left: auto; }
+#namePreview { overflow-wrap: anywhere; min-width: 0; }
+button:disabled { cursor: help; }
+
+.inlineUnit .choice, .legend .choice { padding-inline: 10px 12px; gap: 8px; }
+.notes { flex-wrap: wrap; gap: 10px; }
+.inlineUnit { margin-left: auto; }
+@media (max-width: 560px) {
+  .notes .inlineUnit { flex-basis: 100%; justify-content: flex-end; }
+  .legend .choice { padding-inline: 7px 9px; gap: 4px; }
+  .sessionStats b { font-size: 13px; }
+  #pointInputs { row-gap: 9px; }
 }

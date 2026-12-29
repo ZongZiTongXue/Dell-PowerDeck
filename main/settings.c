@@ -2,6 +2,8 @@
 
 #include <string.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <ctype.h>
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -31,13 +33,45 @@ static void set_defaults(app_settings_t *c)
     c->version = SETTINGS_VERSION;
     c->wifi_enabled = true; /* Auto mode starts AP only until a router is configured. */
     c->ap_enabled = true;
-    strlcpy(c->ap_ssid, "Dell-PowerDeck", sizeof(c->ap_ssid));
+    c->ap_ssid[0] = 0; // Empty means use the permanent device ID.
     c->ap_pass[0] = '\0'; /* open hotspot: no password */
-    c->brightness = 100;
+    c->brightness = 80;
     c->auto_power_on = false;
     c->period_count = 0;
-    c->cond_count = 0;
-    c->next_task_id = 1;
+    c->cond_count = 1;
+    c->cond_tasks[0] = (cond_task_t){.id = 1, .domain = CDOM_THERMAL, .quantity = CTHERM_CHIP,
+        .compare = CCMP_GT, .threshold = 55, .duration = 10, .duration_unit = HOLD_SECONDS,
+        .action = CACTION_FAN, .fan_percent = 50, .enabled = 1};
+    c->next_task_id = 2;
+}
+
+// Reserve five SSID bytes for the separator and the SoftAP MAC suffix.
+// Keep the fallback transient so USB-only setup cannot bind an unknown model.
+bool panel_id(char out[33], const char *model, const char mac[13])
+{
+    char name[28] = {0};
+    unsigned n = 0;
+    bool meaningful = false;
+    for (const unsigned char *p = (const unsigned char *)model; *p && n < sizeof name - 1; ++p) {
+        if (*p == '?') break; // PMBus reader substitutes '?' for invalid characters.
+        if (*p <= ' ' || *p > '~') continue;
+        if (isalnum(*p)) meaningful = true;
+        name[n++] = (char)*p;
+    }
+    bool valid = meaningful && strcmp(name, "UNKNOWN") && strcmp(name, "N/A");
+    snprintf(out, 33, "%s_%.4s", valid ? name : "Dell-PowerDeck", mac + 8);
+    return valid;
+}
+
+void panel_ssid(char out[33], const char *base, unsigned tail, const char *id, const char mac[13])
+{
+    if (!*base || (tail == 4 && !strcmp(base, "Dell-PowerDeck"))) {
+        strlcpy(out, id, 33);
+    } else if (tail && tail <= 12 && strlen(base) + 1 + tail <= 32) {
+        snprintf(out, 33, "%s_%s", base, mac + 12 - tail);
+    } else {
+        strlcpy(out, base, 33);
+    }
 }
 
 const saved_wifi_t *router_at(const app_settings_t *cfg, unsigned i)
@@ -98,7 +132,7 @@ void settings_init(void)
     }
     if (!loaded) {
         set_defaults(&s_cfg);
-        ESP_LOGI(TAG, "using default settings (AP '%s', open)", s_cfg.ap_ssid);
+        ESP_LOGI(TAG, "using default settings (model-based AP, open)");
         settings_save();
     } else if (s_cfg.version < SETTINGS_VERSION) {
         // Preserve any password already configured by the owner.
@@ -163,34 +197,32 @@ bool cooling_valid(const cooling_t *c)
     if (c->version != COOL_VERSION || c->mode > COOL_CURVE || c->source > 3 || !c->fixed || c->fixed > 100)
         return false;
     for (int i = 0; i < COOL_POINTS; i++) {
-        if (c->temp[i] > 100 || !c->speed[i] || c->speed[i] > 100) return false;
-        if (i && c->temp[i] <= c->temp[i - 1]) return false;
+        if (c->temp[i] != (i + 1) * 10 || !c->speed[i] || c->speed[i] > 100) return false;
     }
     return true;
 }
 
-// Keep all five original setpoints, inserting points along the old segments.
-static bool expand_curve(void)
+// v1 and v2 used adjustable temperatures. Sample the old line at each new fixed temperature.
+static bool migrate_curve(size_t size)
 {
-    // In v1 the speed array immediately followed the five temperatures.
-    memmove(cooling.speed, (const uint8_t *)&cooling + offsetof(cooling_t, temp) + 5, 5);
+    int n = cooling.version == 1 ? 5 : cooling.version == 2 ? 9 : 0;
+    if (!n || size != offsetof(cooling_t, temp) + 2 * n) return false;
+    uint8_t old[18];
+    memcpy(old, (const uint8_t *)&cooling + offsetof(cooling_t, temp), 2 * n);
+    const uint8_t *speed = old + n;
+    for (int i = 0; i < n; i++) {
+        if (old[i] > 100 || (i && old[i] <= old[i-1]) || !speed[i] || speed[i] > 100) return false;
+    }
     cooling.version = COOL_VERSION;
-    for (int n = 5; n < COOL_POINTS; ++n) {
-        int k = 0, gap = 1;
-        for (int i = 1; i < n; ++i) {
-            int span = cooling.temp[i] - cooling.temp[i - 1];
-            if (span <= 0) return false;
-            if (span > gap) { gap = span; k = i; }
+    for (int i = 0; i < COOL_POINTS; i++) {
+        int t = cooling.temp[i] = 10 * (i + 1);
+        int k = 0;
+        while (k < n && old[k] < t) ++k;
+        if (!k || k == n) cooling.speed[i] = speed[k ? n-1 : 0];
+        else {
+            int span = old[k] - old[k-1];
+            cooling.speed[i] = (speed[k-1] * (old[k] - t) + speed[k] * (t - old[k-1]) + span - 1) / span;
         }
-        // Consecutive integer temperatures leave room only beyond the endpoints.
-        if (!k && cooling.temp[n-1] < 100) k = n;
-        int t = !k ? cooling.temp[0] - 1 : k == n ? cooling.temp[n-1] + 1 : cooling.temp[k-1] + gap / 2;
-        int v = !k ? cooling.speed[0] : k == n ? cooling.speed[n-1] :
-            (cooling.speed[k-1] * (gap - gap/2) + cooling.speed[k] * (gap/2) + gap/2) / gap;
-        memmove(cooling.temp+k+1, cooling.temp+k, n-k);
-        memmove(cooling.speed+k+1, cooling.speed+k, n-k);
-        cooling.temp[k] = t;
-        cooling.speed[k] = v;
     }
     return cooling_valid(&cooling);
 }
@@ -203,11 +235,11 @@ static void cooling_load(void)
         esp_err_t result = nvs_get_blob(h, "cooling", &cooling, &size);
         nvs_close(h);
         if (result == ESP_OK && size == sizeof cooling && cooling_valid(&cooling)) return;
-        if (result == ESP_OK && size == 14 && cooling.version == 1 && expand_curve()) return;
+        if (result == ESP_OK && migrate_curve(size)) return;
     }
     cooling = (cooling_t){.version = COOL_VERSION, .fixed = 60,
-                          .temp = {20, 30, 35, 40, 50, 55, 60, 70, 85},
-                          .speed = {35, 35, 40, 45, 60, 70, 80, 100, 100}};
+                          .temp = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100},
+                          .speed = {35, 35, 35, 45, 60, 80, 100, 100, 100, 100}};
 }
 
 bool cooling_save(const cooling_t *c)
@@ -223,7 +255,7 @@ bool settings_save(void)
     return save_blob(NVS_KEY, &s_cfg, sizeof s_cfg);
 }
 
-// Only called from the startup loop, before Wi-Fi, PMBus or scheduler tasks start.
+// At boot no writers are running. A live reset requires maintenance mode and the settings lock.
 bool settings_factory_reset(void)
 {
     nvs_handle_t h;
@@ -264,7 +296,7 @@ static portMUX_TYPE s_deck_mux = portMUX_INITIALIZER_UNLOCKED;
 _Static_assert(offsetof(deck_settings_t, saver_s) == 28 && offsetof(deck_settings_t, temp3_offset) == 20,
                "deck NVS layout");
 
-_Static_assert(sizeof(deck_settings_t) == 40 && offsetof(deck_settings_t, boot_mode) == 36,
+_Static_assert(sizeof(deck_settings_t) == 44 && offsetof(deck_settings_t, oled_color) == 40 && offsetof(deck_settings_t, boot_mode) == 36,
                "preserve the first 36 bytes for migration");
 
 uint8_t power_memory_read(void)
@@ -291,7 +323,7 @@ bool radio_power_valid(int dbm)
 
 bool deck_valid(const deck_settings_t *v)
 {
-    return v->boot_mode <= POWER_RESTORE && v->fast_boot <= 1 && v->ac_recover <= 1 &&
+    return v->oled_color <= 2 && v->boot_mode <= POWER_RESTORE && v->fast_boot <= 1 && v->ac_recover <= 1 &&
            v->ac_delay <= 60 && v->radio_tag == RADIO_TAG &&
            radio_power_valid(v->tx_dbm) && v->standby_eco <= 1 &&
            v->max_minutes <= 10080 && saver_standby(v->saver_mode) < SAVER_COUNT &&
@@ -323,8 +355,9 @@ void deck_load(bool legacy)
         esp_err_t err = nvs_get_blob(h, "deck", &s_deck, &sz);
         missing = err == ESP_ERR_NVS_NOT_FOUND;
         nvs_close(h);
-        if (err == ESP_OK && (sz == sizeof(s_deck) || sz == 36 || (sz == 28 && s_deck.version == 1))) {
+        if (err == ESP_OK && (sz == sizeof(s_deck) || sz == 40 || sz == 36 || (sz == 28 && s_deck.version == 1))) {
             bool upgrade = s_deck.version == 1;
+            if (sz <= 40) s_deck.oled_color = 0;
             if (sz <= 36) {
                 s_deck.boot_mode = s_cfg.auto_power_on ? POWER_START : POWER_STANDBY;
                 s_deck.ac_delay = 5;
@@ -365,9 +398,10 @@ void deck_load(bool legacy)
         .suffix_len = default_suffix(),
         .scroll_speed = 24,
         .hold_ms = 2000,
-        .dim_s = 120,
-        .saver_s = 300,
-        .saver_mode = 1,
+        .dim_s = 30,
+        .saver_s = 60,
+        .saver_mode = SAVER_MIX,
+        .self_test = !legacy && missing,
         .address = 0x58,
         .profile = legacy ? PROFILE_D495 : PROFILE_AUTO,
     };

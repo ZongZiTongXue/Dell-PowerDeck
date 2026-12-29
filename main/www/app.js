@@ -57,7 +57,7 @@ for (const [id, ids] of [
     )
     .join('');
 const demo = location.protocol === 'file:',
-  styles = ['输入 / 输出', '大字仪表', '复古窗口', '英文像素', '九项数据', '双路功率'],
+  styles = ['输入 / 输出', '功率仪表', '复古窗口', '英文像素', '九项数据', '双路功率'],
   profiles = ['自动识别', 'D495E-S1', '标准 LINEAR16', '只看原始电压'];
 const events = [
   '下一页',
@@ -106,14 +106,16 @@ $('styles').innerHTML = styles
       `<label><canvas width="128" height="64"></canvas><span><input type="radio" name="style" value="${i}">${name}</span></label>`,
   )
   .join('');
+fields('panelColor', [['oled_color', 'OLED 配色', ['黄蓝双色', '纯蓝', '纯白']]]);
 function drawOLED(el, data) {
+  const color = +$('appearance').elements.oled_color.value;
   const ctx = el.getContext('2d'),
     img = ctx.createImageData(128, 64);
   for (let y = 0; y < 64; y++)
     for (let x = 0; x < 128; x++) {
       let on = data[x + 128 * (y >> 3)] & (1 << (y % 8));
       img.data.set(
-        on ? (y < 16 ? [255, 203, 62, 255] : [74, 195, 255, 255]) : [3, 7, 12, 255],
+        on ? (color === 2 ? [255, 255, 255, 255] : !color && y < 16 ? [255, 203, 62, 255] : [74, 195, 255, 255]) : [3, 7, 12, 255],
         4 * (128 * y + x),
       );
     }
@@ -165,8 +167,8 @@ fields('visuals', [
   ['scroll_speed', '滚动速度（像素 / 秒）', 'number', 'min="8" max="60"'],
 ]);
 const saverModes = [
-  '常亮显示', '颜文字 · 流水 zzZ', '关闭屏幕', '月薪喵 · 缩小微移',
-  '月薪喵 · 原尺寸', '月薪喵 · 半屏漫游', '月薪喵与颜文字 · 轮换',
+  '常亮显示', '颜文字 · 随机漫游', '关闭屏幕', '月薪喵 · 缩小微移',
+  '月薪喵 · 原尺寸', '月薪喵 · 半屏漫游', '月薪喵与颜文字 · 轮换', '流水 zzZ',
 ];
 fields('idleFields', [
   ['saver_mode', '电源待机时', saverModes],
@@ -214,7 +216,7 @@ function paintIdle() {
   if (!idleVisible || document.hidden || $('display').hidden) return;
   const f = $('appearance').elements, now = Math.floor(performance.now() - idleStart);
   const selected = +f[idleField].value, delay = +f.saver_s.value;
-  const mode = selected === 6 ? (Math.floor(now / 12000) % 2 ? 1 : 5) : selected;
+  const mode = selected === 6 ? (Math.floor(now / 5000) % 2 ? 1 : 5) : selected;
   const caption = saverModes[mode] + (selected === 6 ? ' · 轮换中' : '') + (!delay && selected ? ' · 未启用' : '');
   if ($('idleCaption').textContent !== caption) put('idleCaption', caption);
   if (!mode) return drawOLED($('idleCanvas'), sample(+f.style.value || 0, +previewPage.value));
@@ -229,11 +231,14 @@ function paintIdle() {
     document.head.append(script);
     return;
   }
-  const {cat, faces} = window.saverFrames;
-  const frame = mode === 1 ? idleFrame(faces, Math.floor(now / 800) % faces.length)
+  const {cat, faces, zzz} = window.saverFrames;
+  const sequence = mode === 7 ? zzz : mode === 1 ? faces : null;
+  const tick = mode === 1 ? 500 : 800;
+  const elapsed = selected === 6 ? Math.floor(now / 10000) * 5000 + now % 5000 : now;
+  const frame = sequence ? idleFrame(sequence, Math.floor(elapsed / tick) % sequence.length)
     : catPreview(idleFrame(cat, Math.floor(now / 30) % cat.length), mode, now);
   drawOLED($('idleCanvas'), frame);
-  idleTimer = setTimeout(paintIdle, mode === 1 ? 800 - now % 800 : 30);
+  idleTimer = setTimeout(paintIdle, sequence ? tick - elapsed % tick : Math.min(30, 5000 - now % 5000));
 }
 function chooseIdle(field = idleField) {
   idleField = field;
@@ -290,8 +295,8 @@ fields('conditional', [
     ],
   ],
   ['quantity', '读数', []],
-  ['compare', '条件', ['大于等于', '小于等于']],
-  ['threshold', '阈值', 'number', 'min="0" step="0.01" value="30"'],
+  ['compare', '条件', ['大于等于', '小于等于', '大于']],
+  ['threshold', '阈值', 'number', 'required min="0" step="0.0001" value="30"'],
   [
     'action',
     '达到条件后',
@@ -306,6 +311,13 @@ fields('conditional', [
 ]);
 const durationLabel = (rule) => (rule.duration ?? rule.minutes) + ' ' + (['分钟', '秒', '小时'][rule.duration_unit] || '分钟');
 const thermalNames = ['平均温度', 'T1', 'T2', 'T3', '芯片温度'];
+const quantities = [
+  ['电流 A', '功率 W', '电压 V', '电量 Wh', '电量 kWh'],
+  ['电流 A', '功率 W', '电压 V', '电量 Wh', '电量 kWh', '容量 Ah', '负载率 %', '效率 %', '风扇转速 RPM'],
+  thermalNames.map(name => name + ' ℃'),
+];
+const comparisons = [' ≥ ', ' ≤ ', ' > '];
+const metricLabel = (domain, index) => (domain === 2 || index >= 6 ? '' : domain ? '输出' : '输入') + quantities[domain][index];
 const cond = $('condition').elements;
 cond.domain.value = '1';
 function updateCondition() {
@@ -313,6 +325,8 @@ function updateCondition() {
   cond.threshold.min = chip ? -10 : 0;
   cond.threshold.max = chip ? 80 : 100000;
   show('chipRuleNote', chip);
+  show('energyRuleNote', cond.domain.value !== '2' && [3, 4, 5].includes(+cond.quantity.value));
+  show('voltageRuleNote', cond.domain.value === '1' && cond.quantity.value === '2');
   const fan = cond.action.value === '1';
   cond.fan_percent.parentElement.hidden = !fan;
   cond.fan_percent.disabled = !fan;
@@ -320,12 +334,12 @@ function updateCondition() {
   const result = !fan ? '关闭输出' : target ? '风扇至少 ' + target + '%' : '交还电源自动调速';
   const wait = +cond.duration.value;
   cond.duration.max = cond.duration_unit.value === '2' ? 1000 : 60000;
-  const [quantity, unit] = cond.quantity.selectedOptions[0].text.split(' ');
-  const source = (cond.domain.value === '2' ? '' : cond.domain.selectedOptions[0].text) + quantity;
+  if (!quantities[cond.domain.value][cond.quantity.value]) return;
+  const [source, unit] = metricLabel(+cond.domain.value, +cond.quantity.value).split(' ');
   put(
     'condSummary',
     source +
-      (cond.compare.value === '0' ? ' ≥ ' : ' ≤ ') +
+      comparisons[cond.compare.value] +
       cond.threshold.value +
       ' ' +
       unit +
@@ -337,7 +351,7 @@ function updateCondition() {
 }
 function setQuantities() {
   const thermal = cond.domain.value === '2';
-  const labels = thermal ? thermalNames.map(name => name + ' ℃') : ['电流 A', '功率 W'];
+  const labels = quantities[cond.domain.value];
   cond.quantity.replaceChildren(...labels.map((label, i) => new Option(label, i)));
   cond.quantity.value = thermal ? '0' : '1';
   cond.quantity.syncChoice?.();
@@ -351,6 +365,16 @@ cond.action.onchange = () => {
 };
 $('condition').oninput = $('condition').onchange = updateCondition;
 setQuantities();
+$('chipBoost').onclick = () => {
+  go('automation');
+  cond.domain.value = '2';
+  setQuantities();
+  fill('condition', {domain: 2, quantity: 4, compare: 2, threshold: 55, action: 1,
+    duration: 10, duration_unit: 1, fan_percent: 50});
+  updateCondition();
+  $('condition').scrollIntoView({ block: 'center' });
+  toast('已填入示例，添加条件后才会执行', 'info');
+};
 $('addBoost').onclick = () => {
   go('automation');
   cond.domain.value = '1';
@@ -437,19 +461,8 @@ fields('wifi', [
   ],
   ['sta_ssid', '路由器 Wi-Fi 名称', 'text', 'maxlength="32" placeholder="选择网络或手动输入"'],
   ['sta_pass', 'Wi-Fi 新密码', 'password', 'maxlength="63"'],
-  ['ap_ssid', '热点名称', 'text'],
+  ['ap_ssid', '热点名称', 'text', 'required maxlength="32"'],
   ['ap_pass', '热点新密码', 'password', 'minlength="8" maxlength="63"'],
-  [
-    'suffix_len',
-    '热点设备编号',
-    [
-      [4, 'MAC 后 4 位（默认）'],
-      [3, 'MAC 后 3 位'],
-      [6, 'MAC 后 6 位'],
-      [12, '完整 12 位'],
-      [0, '不加后缀'],
-    ],
-  ],
   ['standby_eco', '待机节能', 'check'],
 ]);
 const calLabels = {
@@ -498,13 +511,62 @@ const fmt = (n, d = 1, u = '') => (Number.isFinite(n) ? n.toFixed(d) + u : '—'
 const span = (n) =>
   [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60].map((i) => String(i).padStart(2, '0')).join(':');
 const safe = (x) => String(x ?? '').replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// Only the displayed text is interpolated. Controls and alarms always use the newest sample.
+const liveValues = new Map();
+let rolling = 0;
+function rollFrame(now) {
+  rolling = 0;
+  for (const [el, a] of liveValues) {
+    const t = Math.max(0, Math.min(1, (now - a.start) / 320));
+    if (t === 1 || document.hidden || !el.isConnected || reduced.matches) {
+      el.textContent = a.target;
+      liveValues.delete(el);
+      continue;
+    }
+    const value = a.from + (a.to - a.from) * (1 - (1 - t) ** 3);
+    const text = a.prefix + value.toFixed(a.precision) + a.unit;
+    if (text !== el.textContent) el.textContent = text;
+  }
+  if (liveValues.size) rolling = requestAnimationFrame(rollFrame);
+}
+function liveText(el, target) {
+  if (liveValues.get(el)?.target === target) return;
+  liveValues.delete(el);
+  if (target === el.textContent) return;
+  const number = /^(实测 |~)?(-?\d+(?:\.\d+)?)([^\d]*)$/;
+  const old = el.textContent.match(number), next = target.match(number);
+  if (!old || !next || old[1] !== next[1] || old[3] !== next[3] || !online || d.alarm ||
+      document.hidden || reduced.matches || el.closest('[hidden]') || +next[2] === 0) {
+    el.textContent = target;
+    return;
+  }
+  liveValues.set(el, {target, start: performance.now(), from: +old[2], to: +next[2],
+    prefix: next[1] || '', unit: next[3], precision: next[2].split('.')[1]?.length || 0});
+  if (!rolling) rolling = requestAnimationFrame(rollFrame);
+}
 function rows(id, arr) {
-  $(id).innerHTML = arr
-    .map(
-      ([k, v, b]) =>
-        `<div class="kv"><span>${safe(k)}</span><b class="${b ? 'dot ok' : ''}">${safe(v || '—')}</b></div>`,
-    )
-    .join('');
+  const root = $(id);
+  const animate = ['thermal', 'coolRows', 'signalRows'].includes(id);
+  arr.forEach(([k, v, b], i) => {
+    let row = root.children[i];
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'kv';
+      row.append(document.createElement('span'), document.createElement('b'));
+      root.append(row);
+    }
+    const [key, value] = row.children;
+    if (key.textContent !== k) {
+      key.textContent = k;
+      liveValues.delete(value);
+      value.textContent = '';
+    }
+    value.className = b ? 'dot ok' : '';
+    const text = String(v ?? '—');
+    if (animate) liveText(value, text);
+    else value.textContent = text;
+  });
+  while (root.children.length > arr.length) root.lastChild.remove();
 }
 let d = {},
   cfg = {},
@@ -525,9 +587,9 @@ let d = {},
   screenBusy = false,
   trendLoaded = false,
   trendRetryAt = 0,
-  energyUnit = 'Wh';
+  energyUnit = 'auto';
 const sampleData = {
-  fw: '3.4.2',
+  fw: '3.5.6',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',
@@ -539,8 +601,8 @@ const sampleData = {
   chip_mean: 45.6,
   chip_count: 13266,
   clock_ready: true,
-  device_id: 'B48284A120EA',
-  ap_name: 'Dell-PowerDeck_20EA',
+  device_id: 'D495E-S1_20EA',
+  ap_name: 'D495E-S1_20EA',
   dell_volts: 12.603,
   fan_config: 128,
   fan_mode: 'percent',
@@ -581,6 +643,9 @@ const sampleData = {
   max_iout: 40.57,
   efficiency: 92.5,
   energy: 358.24,
+  input_wh: 392.6,
+  min_heap: 95744,
+  largest_heap: 82304,
   energy_ah: 29.32,
   peak: 389.5,
   loss: 24.1,
@@ -609,9 +674,9 @@ const mock = {
     click: 0,
     double_click: 2,
     triple_click: 1,
-    suffix_len: 4,
-    extended: 1,
-    self_test: 0,
+    oled_color: 0,
+    extended: 0,
+    self_test: 1,
     boot_mode: 0,
     fast_boot: 0,
     ac_recover: 0,
@@ -621,10 +686,10 @@ const mock = {
     pages: defaultPages.map((p) => p[0]),
     start_page: 0,
     hold_ms: 2000,
-    dim_s: 120,
-    saver_mode: 1,
+    dim_s: 30,
+    saver_mode: 6,
     saver_on: 0,
-    saver_s: 300,
+    saver_s: 60,
     max_minutes: 0,
     cycle_s: 0,
     scroll_speed: 24,
@@ -634,8 +699,8 @@ const mock = {
   },
   settings: {
     ap_enabled: true,
-    ap_ssid: 'Dell-PowerDeck',
-    brightness: 85,
+    ap_ssid: 'D495E-S1_20EA',
+    brightness: 80,
     wifi_enabled: true,
     sta_ssid: 'Studio Wi-Fi',
     routers: [{name:'Studio Wi-Fi', locked:true}],
@@ -643,7 +708,8 @@ const mock = {
     tx_dbm: 20,
   },
   cal: Object.fromEntries(Object.keys(calLabels).map((k) => [k, k === 'vout' ? 0.383 : 0])),
-  tasks: { period: [], condition: [] },
+  tasks: { period: [], condition: [{id: 1, enabled: true, domain: 2, quantity: 4, compare: 2,
+    threshold: 55, duration: 10, duration_unit: 1, action: 1, fan_percent: 50}] },
 };
 function simulate(path, body, del) {
   if (path === 'scan')
@@ -654,7 +720,12 @@ function simulate(path, body, del) {
         { name: 'Guest', signal: -75, locked: false },
       ],
     };
-  if (path === 'events') return {
+  if (path === 'events/clear') {
+    simulate('events');
+    mock.events[body.group] = [];
+    return {ok:true};
+  }
+  if (path === 'events') return mock.events ??= {
     errors: [{code:'E003', title:'AC 输入异常', utc:1704067200}, {code:'P203', title:'温度偏高', utc:0}],
     actions: [{code:'A802', title:'条件关机', detail:'输出功率>=250W', task:3, duration:5, duration_unit:1, value:262.4, utc:1704067230}],
   };
@@ -783,11 +854,17 @@ function simulate(path, body, del) {
     if (rule.action !== 1) continue;
     const temps = [sampleData.t1, sampleData.t2, sampleData.t3].filter(Number.isFinite);
     const mean = temps.reduce((sum, t) => sum + t, 0) / temps.length;
-    const reading = rule.domain === 2
-      ? [mean, sampleData.t1, sampleData.t2, sampleData.t3, sampleData.chip_temp][rule.quantity]
-      : sampleData[(rule.quantity ? 'p' : 'i') + (rule.domain ? 'out' : 'in')];
-    if (!running || !rule.enabled || !Number.isFinite(reading) ||
-        !(rule.compare ? reading <= rule.threshold : reading >= rule.threshold)) {
+    const m = sampleData;
+    const input = Number.isFinite(m.pin) ? m.input_wh : NaN;
+    const output = Number.isFinite(m.pout) ? m.energy : NaN;
+    const reading = [
+      [m.iin, m.pin, m.vin, input, input / 1000],
+      [m.iout, m.pout, m.vout_estimated ? NaN : m.vout, output, output / 1000,
+        Number.isFinite(m.iout) ? m.energy_ah : NaN, m.load, m.efficiency, m.fan],
+      [mean, m.t1, m.t2, m.t3, m.chip_temp],
+    ][rule.domain][rule.quantity];
+    const met = rule.compare === 2 ? reading > rule.threshold : rule.compare ? reading <= rule.threshold : reading >= rule.threshold;
+    if (!running || !rule.enabled || !Number.isFinite(reading) || !met) {
       delete rule.since;
       continue;
     }
@@ -860,6 +937,18 @@ function toast(msg, tone = 'ok') {
   show('toast', true);
   toastTimer = setTimeout(closeToast, tone === 'warn' ? 5000 : 3000);
 }
+// Disabled native buttons suppress click. Pointer feedback must not execute the action.
+document.addEventListener('pointerdown', (event) => {
+  const button = event.target.closest('button:disabled');
+  if (!button) return;
+  const hint = rebooting ? '控制板正在重启' : updating ? '固件正在更新，请稍候' : !online ? '设备未连接，请等待自动重连' :
+    ['reboot','install'].includes(button.id) && d.state !== 'OFF' ? '请先关闭输出并等待进入待机，再' + (button.id === 'reboot' ? '重启控制板' : '升级固件') :
+    button.id === 'install' ? (demo ? '演示模式无法写入固件' : '请先选择固件文件') :
+    button.id === 'power' ? (!d.ac_ok ? '交流输入异常，请检查供电' : '请先排除故障并清除锁存') :
+    button.id === 'factoryReset' ? '请先关闭输出并清除故障，再恢复出厂设置' :
+    button.closest('#period,#periodList') ? '时钟尚未同步，请连接网络校时' : '正在处理，请稍候';
+  toast(hint, 'warn');
+}, true);
 async function dialog(title, msg, yes = '知道了', cancel = false, tone = '', reason = '') {
   closeChoices();
   const m = $('modal');
@@ -937,6 +1026,7 @@ function submit(id, fn) {
       btn.disabled =
         id === 'period'
           ? !timeReady()
+          : id === 'factoryForm' ? !online || d.state !== 'OFF' || updating || rebooting
           : id === 'update' && (!online || d.state !== 'OFF' || !$('file').files.length || demo);
     }
   };
@@ -977,19 +1067,22 @@ function sensorSample() {
   put('sensorState', !valid ? '读数不可用' : demo ? '模拟读数' : '自动采样中');
   $('sensorState').className = 'badge' + (valid ? ' good' : '');
 }
+function renderEnergy() {
+  const unit = energyUnit === 'auto' ? ['Wh', 'Ah', 'kWh'][Math.floor(performance.now() / 5000) % 3] : energyUnit;
+  const value = unit === 'Ah' ? d.energy_ah : d.energy;
+  const degrees = (wh) => Number.isFinite(wh) ? fmt(wh / 1000, 4) : '—';
+  put('energyUnit', unit === 'kWh' ? '度' : unit);
+  put('energyValue', unit === 'kWh' ? degrees(value) : fmt(value, 2));
+  put('inputKwh', degrees(d.input_wh));
+}
 function setEnergyUnit(unit) {
-  energyUnit = unit === 'Ah' ? 'Ah' : 'Wh';
-  try {
-    localStorage.setItem('powerdeck-energy-unit', energyUnit);
-  } catch {}
-  $('energyUnitChoice').value = energyUnit;
-  $('energyUnitChoice').syncChoice?.();
-  put('energyUnit', energyUnit);
-  const value = energyUnit === 'Ah' ? d.energy_ah : d.energy;
-  put('energyValue', fmt(value, 2));
+  energyUnit = unit;
+  try { localStorage.setItem('powerdeck-energy-unit', unit); } catch {}
+  renderEnergy();
 }
 try {
-  energyUnit = localStorage.getItem('powerdeck-energy-unit') === 'Ah' ? 'Ah' : 'Wh';
+  const saved = localStorage.getItem('powerdeck-energy-unit');
+  if (['Wh', 'Ah', 'kWh', 'auto'].includes(saved)) energyUnit = saved;
 } catch {}
 $('energyUnitChoice').value = energyUnit;
 $('energyUnitChoice').onchange = (e) => setEnergyUnit(e.target.value);
@@ -1062,23 +1155,15 @@ function render() {
   all('[data-value]').forEach((el) => {
     let k = el.dataset.value;
     if (k === 'load' && d.load > 0 && d.load < 0.1) {
-      el.textContent = d.load < 0.005 ? '<0.01' : fmt(d.load, 2);
+      liveText(el, d.load < 0.005 ? '<0.01' : fmt(d.load, 2));
       return;
     }
-    el.textContent = fmt(d[k], ['vout', 'iin', 'iout', 'energy'].includes(k) ? 2 : 1);
+    const prefix = k === 'vout' && d.vout_estimated && Number.isFinite(d.vout) ? '~' : '';
+    liveText(el, prefix + fmt(d[k], ['vout', 'iin', 'iout', 'energy'].includes(k) ? 2 : 1));
   });
-  if (d.vout_estimated && Number.isFinite(d.vout)) {
-    all('[data-value="vout"]').forEach((el) => (el.textContent = '~' + fmt(d.vout, 2)));
-  }
-  if (!appearanceBusy && !pendingAppearance.size && d.style !== cfg.style) {
-    if (+$('appearance').elements.style.value === cfg.style) $('appearance').elements.style.value = d.style;
-    cfg.style = d.style;
-  }
   const temps = [d.t1, d.t2, d.t3].filter(Number.isFinite);
-  put('avgTemp', temps.length ? fmt(temps.reduce((a, b) => a + b, 0) / temps.length) : '—');
-  const energyValue = energyUnit === 'Ah' ? d.energy_ah : d.energy;
-  put('energyUnit', energyUnit);
-  put('energyValue', fmt(energyValue, 2));
+  liveText($('avgTemp'), temps.length ? fmt(temps.reduce((a, b) => a + b, 0) / temps.length) : '—');
+  renderEnergy();
   const sourceName = { manual: '手动', pmbus: '电源上报', model: '型号参考' }[d.rating_source] || '额定';
   const ratingLabel = d.rating > 0 ? sourceName + ' ' + Number(d.rating.toFixed(2)) + ' W'
     : d.rating_source === 'conflict' ? '上报与型号不符' : '额定功率未知';
@@ -1087,18 +1172,19 @@ function render() {
   const load = Math.min(100, Math.max(0, d.load || 0));
   $('level').style.width = load + '%';
   $('level').className = load >= 85 ? 'load-hot' : load >= 60 ? 'load-warm' : 'load-cool';
-  const outputTime = [d.state === 'ON' ? '本次输出时长' : '上次输出时长', duration(d.output_seconds)];
+  const outputTime = [d.state === 'ON' ? '本次输出时长' : '上次输出', duration(d.output_seconds)];
   const source = { countdown: '倒计时关机', timer: '定时关机', condition: '条件关机', limit: '输出上限' }[d.shutdown_source];
   const remaining = source ? [[source + '剩余', duration(d.shutdown_remaining)]] :
     d.shutdown_source === 'sync' ? [['定时关机', '待校时']] :
     d.limit_reached ? [['连续输出', '到时已关闭']] : [];
-  rows('signals', [
+  put('sessionTitle', outputTime[0]);
+  put('sessionTime', outputTime[1]);
+  rows('signalRows', [
     ...remaining,
     ['交流输入', d.ac_ok ? '正常' : '异常', d.ac_ok],
     ['输出就绪', d.pwr_ok ? '正常' : '未就绪', d.pwr_ok],
     ['PMBus', d.pmbus_online ? '在线' : '离线', d.pmbus_online],
     ['转换效率', fmt(d.efficiency, 1, ' %')],
-    outputTime,
   ]);
   rows('thermal', [
     ['电源 T1', fmt(d.t1, 1, ' ℃')],
@@ -1118,13 +1204,17 @@ function render() {
         : '未设置连续输出上限',
   );
   put('countdown', d.cd_active ? span(d.cd_remaining) : '未启动');
-  $('cancel').disabled = !d.cd_active;
+  const countAction = $('countAction');
+  countAction.formNoValidate = !!d.cd_active;
+  countAction.className = d.cd_active ? 'danger' : 'primary';
+  put('countAction', d.cd_active ? '取消定时' : '开始倒计时');
   renderClock();
   rows('identity', [
     ['制造商', d.mfr_id],
     ['型号', d.mfr_model],
     ['硬件修订', d.mfr_rev],
     ['序列号', d.mfr_serial],
+    ['UUID', d.device_id],
     ['生产地点', d.mfr_location],
     ['生产日期', d.mfr_date],
     ['最大电流', fmt(d.max_iout, 2, ' A')],
@@ -1236,6 +1326,8 @@ function render() {
     ['开机时长', duration(d.uptime)],
     outputTime,
     ['可用内存', fmt(d.free_heap / 1024, 1, ' KiB')],
+    ['开机后最低可用内存', fmt(d.min_heap / 1024, 1, ' KiB')],
+    ['最大连续空闲块', fmt(d.largest_heap / 1024, 1, ' KiB')],
     ['运行分区', d.slot],
     ['CPU 调频范围', cpu],
     ['无线发射上限', fmt(d.tx_dbm, 2, ' dBm')],
@@ -1245,7 +1337,7 @@ function render() {
   ]);
   rows('buildInfo', [
     ['固件版本', 'PowerDeck v' + d.fw],
-    ['设备编号', d.device_id],
+    ['UUID', d.device_id],
     ['构建日期', d.build_date],
     ['构建时间', d.build_time],
     ['芯片及修订', d.chip],
@@ -1265,7 +1357,7 @@ function render() {
     'netInfo',
     `${d.temporary_ap ? '临时热点' : '热点'} ${d.ap_name || ''} ${d.ap_ip || '未开启'}　路由器 ${d.connected_ssid || ''} ${d.sta_ip || '未连接'}${d.ap_ip && !net.ap_pass_set ? '。当前配置为开放热点，建议设置密码。' : ''}`,
   );
-  $('reboot').disabled = d.state !== 'OFF';
+  $('factoryReset').disabled = $('reboot').disabled = !online || d.state !== 'OFF' || updating || rebooting;
   $('install').disabled = d.state !== 'OFF' || !$('file').files.length || updating || demo;
   if (!updating)
     put(
@@ -1434,7 +1526,7 @@ if (demo) {
 }
 let journal, journalBusy = false, group = 'errors', journalRetry = 0;
 const eventTime = (e) => e.utc ? new Date((e.utc + 28800) * 1000).toISOString().slice(0, 19).replace('T', ' ') : '未校时';
-const eventUnit = (e) => e.detail?.match(/(℃|W|A)$/)?.[0] || '';
+const eventUnit = (e) => e.detail?.match(/(℃|kWh|Wh|Ah|W|A|V|%|RPM)$/)?.[0] || '';
 function paintJournal() {
   const box = $('journalRows');
   $('errTab').setAttribute('aria-pressed', group === 'errors');
@@ -1448,7 +1540,7 @@ function paintJournal() {
     const when = eventTime(e);
     const detail = [e.task ? '#' + e.task : '', e.detail,
       e.duration ? '持续 ' + durationLabel(e) : '',
-      Number.isFinite(e.value) ? '触发值 ' + Number(e.value.toFixed(2)) + eventUnit(e) : '',
+      Number.isFinite(e.value) ? '触发值 ' + Number(e.value.toFixed(eventUnit(e) === 'kWh' ? 4 : 2)) + eventUnit(e) : '',
       e.fan != null ? (e.fan ? '目标至少 ' + e.fan + '%' : '自动调速') : ''].filter(Boolean).join(' · ');
     row.className = 'eventRow ' + group;
     row.innerHTML = '<code>' + safe(e.code) + '</code><strong>' + safe(e.title) + '</strong><time>' + when + '</time>' +
@@ -1470,6 +1562,18 @@ async function loadJournal() {
     if (!journal) put('journalRows', '暂时无法读取日志，正在重试');
   } finally { journalBusy = false; }
 }
+action('clearLog', async () => {
+  if (!journal || journalBusy) return toast('请等待日志加载完成', 'info');
+  const selected = group;
+  if (!journal[selected]?.length) return toast('当前日志已经为空', 'info');
+  const title = selected === 'errors' ? '故障与告警' : '自动化与恢复';
+  if (!await dialog('清空「' + title + '」日志？', '仅删除这类历史记录，当前故障和保护状态会保留。此操作无法撤销。', '清空日志', true, 'danger')) return;
+  await post('events/clear', {group:selected}, '已清空「' + title + '」日志');
+  journal = null;
+  journalRetry = 0;
+  $('journalRows').replaceChildren();
+  await loadJournal();
+});
 $('errTab').onclick = () => { group = 'errors'; paintJournal(); };
 $('actTab').onclick = () => { group = 'actions'; paintJournal(); };
 $('taskHistory').onclick = () => {
@@ -1490,7 +1594,8 @@ function go(id) {
   if (id === 'automation') loadTasks().catch(error);
   if (id === 'diagnostics') loadJournal();
   if (id === 'display') mirror();
-  if (id === 'cooling') paintCurve();
+  if (id === 'cooling') renderCooling();
+  else rotor?.pause();
   chart();
 }
 all('[data-go]').forEach((el) => (el.onclick = () => go(el.dataset.go)));
@@ -1525,6 +1630,7 @@ async function loadSettings() {
   net = settings;
   setCooling(net.cooling || example);
   fill('appearance', { ...net, ...cfg });
+  previewStyles();
   chooseIdle();
   fill('advanced', { boot_mode: +!!net.auto_power_on, ac_delay: 5, ...net, ...cfg });
   syncRatingOptions();
@@ -1600,7 +1706,7 @@ async function refresh() {
     put('chipNow', '—');
     put('link', '连接中断');
     $('link').className = 'badge bad';
-    $('power').disabled = $('install').disabled = true;
+    $('power').disabled = $('install').disabled = $('factoryReset').disabled = $('reboot').disabled = true;
     const wasOnline = online;
     online = false;
     if (wasOnline && !$('modal').open)
@@ -1755,7 +1861,7 @@ function renderRouters() {
 function fillNetwork() {
   const mode = net.ap_enabled && net.wifi_enabled && net.keep_ap ? 7 :
     (net.ap_enabled ? 1 : 0) + (net.wifi_enabled ? 2 : 0);
-  fill('network', { ...net, sta_ssid: '', sta_pass: '', boot_network: mode, suffix_len: cfg.suffix_len ?? 4 });
+  fill('network', { ...net, sta_ssid: '', sta_pass: '', boot_network: mode });
   $('ssidList').value = '';
   $('ssidList').syncChoice?.();
   renderRouters();
@@ -1775,7 +1881,8 @@ submit('network', async () => {
   if (obj.sta_ssid && !ap && known.length >= (net.router_limit || 5)) throw Error('已达到保存上限，请先移除一个网络');
   if (!ap?.locked && !obj.sta_pass && nearby.some(n => n.name === obj.sta_ssid && n.locked)) throw Error('此网络已加密，请填写 Wi-Fi 密码');
   if (obj.wifi_enabled && (!obj.ap_enabled || obj.keep_ap) && !obj.sta_ssid && !known.length) throw Error('请扫描或填写要自动连接的路由器名称。');
-  if (!obj.ap_ssid) throw Error('请保留热点名称，以便使用临时热点。');
+  if (new TextEncoder().encode(obj.ap_ssid).length > 32) throw Error('热点名称最多 32 字节，中文通常每字占 3 字节。');
+  if (!obj.ap_ssid.trim()) throw Error('请保留热点名称，以便使用临时热点。');
   for (const k of ['sta', 'ap']) if (!obj[k + '_pass']) delete obj[k + '_pass'];
   if (!obj.ap_enabled) {
     const warning = obj.wifi_enabled
@@ -1795,7 +1902,6 @@ submit('network', async () => {
   }
   await post('settings', obj, '已保存，联网方式和发射上限重启生效');
   $('network').reset();
-  cfg.suffix_len = obj.suffix_len;
   await reloadNetworkSettings();
 });
 async function reloadNetworkSettings() {
@@ -1902,13 +2008,9 @@ async function loadTasks() {
           [' – ' + timeStr(v.eh, v.em), ' 开机', ' 关机'][v.type];
       } else {
         const delay = (v.duration ?? v.minutes) ? '持续 ' + durationLabel(v) + ' 后' : '立即';
-        const source = v.domain === 2 ? thermalNames[v.quantity]
-          : (v.domain ? '输出' : '输入') + (v.quantity ? '功率' : '电流');
-        const unit = v.domain === 2 ? ' ℃' : v.quantity ? ' W' : ' A';
+        const [source, unit] = metricLabel(v.domain, v.quantity).split(' ');
         desc =
-          source +
-          (v.compare ? ' ≤ ' : ' ≥ ') +
-          v.threshold + unit +
+          source + comparisons[v.compare] + Number(v.threshold.toFixed(4)) + ' ' + unit +
           (v.action === 1
             ? ` · ${delay}风扇${v.fan_percent === 0 ? '自动' : '至少 ' + v.fan_percent + '%'}`
             : ` · ${delay}关机`);
@@ -1944,13 +2046,12 @@ $('count').onchange = () => {
   $('count').elements.duration.max = 604800 / +$('count').elements.unit.value;
 };
 submit('count', async () => {
-  const {duration, unit} = values('count');
-  await post('countdown', { seconds: duration * unit }, '已启动倒计时');
-  refresh();
-});
-action('cancel', async () => {
-  await post('countdown', {}, '倒计时已取消', true);
-  refresh();
+  if (d.cd_active) await post('countdown', {}, '倒计时已取消', true);
+  else {
+    const { duration, unit } = values('count');
+    await post('countdown', { seconds: duration * unit }, '已启动倒计时');
+  }
+  await refresh();
 });
 submit('period', async () => {
   const { start, end, type, repeat } = values('period'),
@@ -1980,6 +2081,31 @@ const bootNotice = () =>
   cfg.self_test || cfg.boot_mode || net.auto_power_on
     ? '软件重启跳过自检与上电启动策略。已启用的定时任务仍可能接通负载。'
     : '重启期间将短暂失去连接。';
+submit('factoryForm', async () => {
+  if (d.state !== 'OFF' || !online || updating || rebooting) throw Error('请先确认设备在线且处于待机状态。');
+  const input = $('factoryForm').elements.confirmation;
+  if (input.value !== 'RESET') return;
+  input.value = '';
+  if (!await dialog('恢复出厂设置并重启？',
+    '网络、密码、任务、校准和日志将被清除，无法撤销。下次冷上电将执行带输出自检，可能短暂接通负载。',
+    '清除并重启', true, 'danger')) return;
+  if (demo) return toast('演示模式不会清除设置', 'info');
+  if (d.state !== 'OFF' || !online || updating || rebooting) throw Error('设备状态已变化，请重新确认。');
+  rebooting = true;
+  clearTimeout(timer);
+  try {
+    await api('factory-reset', {confirm: 'RESET'});
+  } catch (e) {
+    rebooting = false;
+    refresh();
+    if (['TimeoutError', 'AbortError', 'TypeError', 'SyntaxError'].includes(e.name))
+      throw Error('尚未收到重置结果，请先检查设备热点 ' + d.device_id + '，然后重新连接。');
+    throw e;
+  }
+  put('link', '正在重启');
+  await dialog('已恢复出厂设置', '重新连接开放热点 ' + d.device_id + '，访问 192.168.4.1 并重新设置密码。', '前往设备热点');
+  location.assign('http://192.168.4.1/');
+});
 action('reboot', async () => {
   if (await dialog('重启控制板？', bootNotice(), '重启', true)) {
     if (demo) return toast('演示模式不会重启面板', 'info');
@@ -1987,7 +2113,7 @@ action('reboot', async () => {
     const before = d.boot_id, uptime = d.uptime;
     rebooting = true;
     clearTimeout(timer);
-    $('reboot').disabled = $('power').disabled = $('install').disabled = true;
+    $('factoryReset').disabled = $('reboot').disabled = $('power').disabled = $('install').disabled = true;
     put('link', '正在重启');
     toast('正在重启面板，等待设备重新连接', 'info');
     try {
@@ -2089,7 +2215,7 @@ submit('update', async () => {
   updating = true;
   renderClock();
   $('power').disabled = true;
-  $('reboot').disabled = true;
+  $('factoryReset').disabled = $('reboot').disabled = true;
   $('file').disabled = true;
   clearTimeout(timer);
   try {
@@ -2164,7 +2290,7 @@ async function saveAppearance() {
           keys.filter((k) => !pendingAppearance.has(k)).map((k) => [k, k === 'brightness' ? b[k] : a[k]]),
         ),
       );
-      paintIdle();
+      previewStyles();
       put('lightValue', $('appearance').elements.brightness.value + '%');
     } catch {}
     error(e);
@@ -2180,6 +2306,7 @@ function appearanceChange(e) {
   const input = e.target;
   if (!input.name || !input.checkValidity()) return;
   if (input.name === 'style') paintIdle();
+  if (input.name === 'oled_color') previewStyles();
   pendingAppearance.add(input.name);
   put('saveState', '正在保存…');
   clearTimeout(saveTimer);
@@ -2310,44 +2437,20 @@ submit('calibration', async () => {
   toast('校准已保存');
 });
 const modes = ['电源自动', '固定比例', '温控曲线'];
-const example = { mode: 0, source: 0, fixed: 60, temp: [20, 30, 35, 40, 50, 55, 60, 70, 85], speed: [35, 35, 40, 45, 60, 70, 80, 100, 100] };
+const example = { mode: 0, source: 0, fixed: 60, temp: [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], speed: [35, 35, 35, 45, 60, 80, 100, 100, 100, 100] };
 const coolForm = $('coolForm'),
   controls = coolForm.elements,
   plot = $('curvePlot');
 const pointIndices = example.temp.map((_, i) => i);
-$('pointInputs').innerHTML = ['temp', 'speed']
-  .map((field, row) => {
-    const unit = row ? '%' : '℃';
-    return (
-      '<span>' +
-      unit +
-      '</span>' +
-      pointIndices
-        .map(
-          (i) =>
-            '<input type="number" required min="' +
-            row +
-            '" max="100" name="' +
-            field +
-            i +
-            '" aria-label="第' +
-            (i + 1) +
-            '点' +
-            (row ? '比例' : '温度') +
-            unit +
-            '" />',
-        )
-        .join('')
-    );
-  })
-  .join('');
+$('pointInputs').innerHTML = pointIndices.map(i =>
+  `<label><span>${example.temp[i]}°</span><input type="number" required min="1" max="100" name="speed${i}" aria-label="${example.temp[i]} ℃ 风扇比例 %" /></label>`
+).join('');
 function setCooling(c) {
   controls.mode.value = c.mode;
   controls.source.value = c.source;
   controls.source.syncChoice?.();
   $('fixedSlider').value = controls.fixed.value = c.fixed;
   pointIndices.forEach((i) => {
-    controls['temp' + i].value = c.temp[i];
     controls['speed' + i].value = c.speed[i];
   });
   coolChanged();
@@ -2357,13 +2460,13 @@ function coolingDraft() {
     mode: +controls.mode.value,
     source: +controls.source.value,
     fixed: controls.fixed.valueAsNumber,
-    temp: pointIndices.map((i) => controls['temp' + i].valueAsNumber),
+    temp: example.temp.slice(),
     speed: pointIndices.map((i) => controls['speed' + i].valueAsNumber),
   };
 }
 function validCurve(c) {
   return (
-    c.temp.every((t, i) => Number.isInteger(t) && t >= 0 && t <= 100 && (!i || t > c.temp[i - 1])) &&
+    c.temp.every((t, i) => t === example.temp[i]) &&
     c.speed.every((v) => Number.isInteger(v) && v >= 1 && v <= 100)
   );
 }
@@ -2422,8 +2525,10 @@ function paintCurve() {
       (y(v) + 4) +
       '" text-anchor="end">' +
       v +
-      '%</text>' +
-      '<text x="' +
+      '%</text>';
+  }
+  for (let v = 10; v <= 100; v += 10) {
+    html += '<text x="' +
       x(v) +
       '" y="' +
       (h - 8) +
@@ -2475,14 +2580,8 @@ plot.onpointerdown = (e) => {
 plot.onpointermove = (e) => {
   if (dragPoint == null || !plot.hasPointerCapture(e.pointerId)) return;
   const i = dragPoint,
-    c = coolingDraft(),
     r = plot.getBoundingClientRect();
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
-  controls['temp' + i].value = clamp(
-    (100 * (e.clientX - r.left - 40)) / (r.width - 62),
-    (c.temp[i - 1] ?? -1) + 1,
-    (c.temp[i + 1] ?? 101) - 1,
-  );
   controls['speed' + i].value = clamp(
     (100 * (r.bottom - e.clientY - 30)) / (r.height - 52),
     1,
@@ -2496,6 +2595,7 @@ plot.onlostpointercapture = () => {
 window.addEventListener('resize', paintCurve);
 function coolChanged() {
   const c = coolingDraft();
+  coolForm.style.setProperty('--mode', c.mode);
   show('fixedBlock', c.mode === 1);
   show('curveBlock', c.mode === 2);
   controls.fixed.disabled = c.mode !== 1;
@@ -2504,11 +2604,11 @@ function coolChanged() {
   put(
     'coolHelp',
     invalid
-      ? '请按从低到高填写温度，比例为 1–100%。'
+      ? '每个温度点的风扇比例须为 1–100%。'
       : [
           '由电源自行调节转速。保存后结束本次手动设置，已启用的条件联动仍会生效。',
           '每次输出就绪后发送固定百分比。比例过低可能过热，请留意温度和实测转速。',
-          '9 个点的转速可以独立升降，两点间线性调速。高温下请保留足够风量。测温失效时尝试交还电源调速。',
+          '10–100 ℃ 每隔 10 ℃ 一点，转速可独立升降，两点间线性调速。高温下请保留足够风量。测温失效时尝试交还电源调速。',
         ][c.mode],
   );
   $('coolHelp').classList.toggle('invalid', invalid);
@@ -2550,6 +2650,19 @@ submit('coolForm', async () => {
   setCooling(c);
   await refresh();
 });
+let rotor;
+function spinFan(rpm) {
+  const icon = document.querySelector('.coolSide [data-icon="fan"] svg');
+  if (!icon?.animate) return;
+  if (!Number.isFinite(rpm) || rpm <= 0 || reduced.matches || document.hidden || tab !== 'cooling') {
+    rotor?.pause();
+    return;
+  }
+  rotor ??= icon.animate([{transform:'rotate(0deg)'}, {transform:'rotate(360deg)'}],
+    {duration:1000, iterations:Infinity});
+  rotor.updatePlaybackRate(0.35 + 3.65 * Math.min(1, rpm / 18000));
+  if (rotor.playState === 'paused') rotor.play();
+}
 function renderCooling() {
   const active = online && d.state === 'ON' && d.pwr_ok && d.pmbus_online;
   const policy = modes[d.cool_mode ?? net.cooling?.mode ?? 0];
@@ -2568,7 +2681,9 @@ function renderCooling() {
               ? '本次手动设置在关闭输出或重新保存策略后结束。'
               : '百分比是控制目标，实际转速以 RPM 读数为准。';
   put('coolState', !online ? '已断开' : '已保存 · ' + policy);
-  put('coolRpm', online && d.pmbus_online ? fmt(d.fan, 0) : '—');
+  const rpm = online && d.pmbus_online ? d.fan : null;
+  liveText($('coolRpm'), fmt(rpm, 0));
+  spinFan(rpm);
   rows('coolRows', [
     [
       '当前控制',
@@ -2587,6 +2702,7 @@ function renderCooling() {
     ['最近已发送', (d.fan_standby ? idle : active) && d.fan_sent != null ? (d.fan_sent === 0 ? '自动请求' : d.fan_sent + '%') : '—'],
     ['输出功率', online ? fmt(d.pout, 1, ' W') : '—'],
     ...[1, 2, 3].map((i) => ['电源 T' + i, online ? fmt(d['t' + i], 1, ' ℃') : '—']),
+    ['芯片温度', online ? fmt(d.chip_temp, 1, ' ℃') : '—'],
   ]);
   put('coolNote', why);
   paintCurve();
@@ -2613,7 +2729,7 @@ function renderFan() {
       : d.fan_mode === 'percent'
         ? '风扇已报告百分比模式。'
         : '写入前会检测百分比调速能力。';
-  put('fanSpeed', '实测 ' + fmt(d.fan, 0, ' RPM'));
+  liveText($('fanSpeed'), '实测 ' + fmt(d.fan, 0, ' RPM'));
   const target = [];
   const sent = Object.hasOwn(d, 'fan_sent') ? d.fan_sent : lastFan;
   if (online && sent != null && (d.fan_standby ? d.state === 'OFF' : d.state === 'ON'))
@@ -2628,14 +2744,18 @@ function renderFan() {
 }
 $('fanSlider').oninput = (e) => ($('fanForm').elements.percent.value = e.target.value);
 $('fanForm').elements.percent.oninput = (e) => ($('fanSlider').value = e.target.value);
+$('resetSSID').onclick = () => {
+  if (!d.device_id) return toast('等待读取设备编号', 'warn');
+  $('network').elements.ap_ssid.value = d.device_id;
+  renderNetworkName();
+  toast('已填入默认热点名，保存并重启后生效');
+};
 function renderNetworkName() {
-  const fields = $('network').elements,
-    n = +fields.suffix_len.value;
+  const fields = $('network').elements;
   const saved = knownRouters().find(a => a.name === fields.sta_ssid.value);
   fields.sta_pass.placeholder = saved?.locked ? '已保存 · 留空不变' : '开放网络可留空';
   show('forgetSta', !!saved?.locked);
-  const suffix = n && d.device_id ? '_' + d.device_id.slice(-n) : '';
-  const next = fields.ap_ssid.value + suffix;
+  const next = fields.ap_ssid.value;
   const mode = +fields.boot_network.value;
   const hints = [
     '离线运行，网页、OTA 和联网定时停用。',

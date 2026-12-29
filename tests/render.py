@@ -16,7 +16,7 @@ order=[0,7,6,11,10,2,1,3,5,4,8,9]
 faults=['E003','E001','E002','E004','E005','W002','W001','P100','P401','P301','P500','P700','E999']
 faults[0]='fault'
 frames={}
-for name in [s+'-'+p for s in styles for p in pages]+['ac-ready','startup-ready','countdown-off','connected','auto-off','auto-off-alt','auto-fan','pixel-example','pixel-wide','ota','reboot','ap-only','sta-down','matrix-rpm','matrix-na','recovery','P408','oc-trip','warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(72)]:
+for name in [s+'-'+p for s in styles for p in pages]+['ac-ready','startup-ready','countdown-off','connected','auto-off','auto-off-alt','auto-fan','pixel-example','pixel-wide','ota','reboot','ap-only','sta-down','matrix-rpm','matrix-na','recovery','P408','oc-trip','warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','sleep6','sleep7','sleep8','id-long','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(90)]:
     raw=Path('build/'+name+'.oled').read_bytes()
     im=Image.new('RGB',(128,64),'#03070d')
     for y in range(64):
@@ -24,7 +24,7 @@ for name in [s+'-'+p for s in styles for p in pages]+['ac-ready','startup-ready'
             if raw[x+128*(y//8)] & (1<<(y%8)):im.putpixel((x,y),(255,203,62) if y<16 else (74,195,255))
     assert len(im.getcolors())>= (2 if name.startswith('sleep') else 3), name
     frames[name]=im
-assert frames['split-id'].tobytes()!=frames['id2'].tobytes()
+assert frames['id-long'].tobytes()!=frames['id2'].tobytes()
 def sheet(names,filename,cols=3,scale=3):
     w,h=128*scale+38,64*scale+56
     preview=Image.new('RGB',(cols*w,((len(names)+cols-1)//cols)*h),'#10151f')
@@ -42,9 +42,9 @@ sheet(['ac-ready','startup-ready','connected','auto-off','countdown-off','auto-f
 blink = [frames[k].resize((512,256), Image.Resampling.NEAREST) for k in ('auto-off', 'auto-off-alt')]
 blink[0].save('docs/previews/shutdown.gif', save_all=True, append_images=blink[1:], duration=600, loop=0)
 sheet(['boot','waiting','hold-output','passed','reset','release','nonlinear','meter-voltage','window-voltage'],'startup')
-animation = [frames['sleep-step'+str(i)].resize((512,256),Image.Resampling.NEAREST) for i in range(72)]
-animation[0].save('docs/previews/sleep.gif',save_all=True,append_images=animation[1:],duration=800,loop=0)
-sheet(['sleep0','sleep1','sleep2','sleep3','sleep4','sleep5'],'saver',3)
+animation = [frames['sleep-step'+str(i)].resize((512,256),Image.Resampling.NEAREST) for i in range(90)]
+animation[0].save('docs/previews/sleep.gif',save_all=True,append_images=animation[1:],duration=500,loop=0)
+sheet(['sleep'+str(i) for i in range(9)],'saver',3)
 sheet(['loaded','idle','zero'],'voltage')
 sheet([s+'-session' for s in styles],'session')
 sheet(['meter-status','window-status','flow-status','meter-voltage','meter-home','fault'],'spacing',3,3)
@@ -73,6 +73,7 @@ def packed(name):
             out.extend((0,i-start))
     return base64.b64encode(out).decode()
 preview={'cat':[packed('salary-cat-4-'+str(i)) for i in range(30)],
-         'faces':[packed('sleep-step'+str(i)) for i in range(72)]}
+         'zzz':[packed('zzz-step'+str(i)) for i in range(72)],
+         'faces':[packed('sleep-step'+str(i)) for i in range(90)]}
 notice=Path('main/salary_cat.LICENSE').read_text(encoding='utf-8')
 Path('main/www/saver.js').write_text('/*! Salary cat frames\n'+notice+'*/\nwindow.saverFrames='+json.dumps(preview)+';\n',encoding='utf-8')

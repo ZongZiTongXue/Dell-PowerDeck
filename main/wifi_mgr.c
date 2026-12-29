@@ -17,13 +17,15 @@
 #include "esp_sntp.h"
 #include "esp_wifi.h"
 #include "settings.h"
+#include "pmbus.h"
+#include "nvs.h"
 #include "wifi_candidates.h"
 
 static const char *TAG = "wifi";
 
 static bool s_started, s_temporary_ap;
 static atomic_bool s_sta_connected, s_synced;
-static char s_name[33], s_sta_name[33], s_device_id[13];
+static char s_name[33], s_sta_name[33], s_device_id[33], s_mac[13];
 static esp_timer_handle_t retry_timer;
 
 static char s_sta_ip[16];
@@ -337,23 +339,40 @@ float wifi_mgr_tx_limit_dbm(void)
     return limit / 4.0f;
 }
 
+// Bind once to the first readable PSU. Keep the panel ID across network and settings resets.
+static void load_identity(void)
+{
+    uint8_t mac[6];
+    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP));
+    for (int i = 0; i < 6; ++i) snprintf(s_mac + 2 * i, 3, "%02X", mac[i]);
+    nvs_handle_t h;
+    bool opened = nvs_open("pd_identity", NVS_READWRITE, &h) == ESP_OK;
+    size_t size = sizeof s_device_id;
+    if (opened && nvs_get_str(h, "uuid", s_device_id, &size) == ESP_OK && size > 6 &&
+        !strcmp(s_device_id + size - 5, s_mac + 8)) {
+        nvs_close(h);
+        return;
+    }
+    pmbus_data_t pm;
+    pmbus_snapshot(&pm);
+    bool identified = panel_id(s_device_id, pm.online ? pm.mfr_model : "", s_mac);
+    if (identified && (!opened || nvs_set_str(h, "uuid", s_device_id) != ESP_OK || nvs_commit(h) != ESP_OK))
+        ESP_LOGW(TAG, "Could not persist panel ID");
+    if (opened) nvs_close(h);
+}
+
+void wifi_mgr_configured_name(char name[33])
+{
+    panel_ssid(name, settings_get()->ap_ssid, deck_get().suffix_len, s_device_id, s_mac);
+}
+
 void wifi_mgr_start(bool temporary_ap)
 {
     app_settings_t *cfg = settings_get();
     s_temporary_ap = temporary_ap;
     s_have_ap = temporary_ap || cfg->ap_enabled;
-    uint8_t mac[6];
-    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP));
-    for (int i = 0; i < 6; i++)
-        snprintf(s_device_id + 2 * i, 3, "%02X", mac[i]);
-    if (s_have_ap) {
-        strlcpy(s_name, *cfg->ap_ssid ? cfg->ap_ssid : "Dell-PowerDeck", sizeof s_name);
-        unsigned tail = deck_get().suffix_len;
-        if (tail && strlen(s_name) + 1 + tail <= 32) {
-            strlcat(s_name, "_", sizeof s_name);
-            strlcat(s_name, s_device_id + 12 - tail, sizeof s_name);
-        }
-    }
+    load_identity();
+    wifi_mgr_configured_name(s_name);
     s_have_sta = !temporary_ap && cfg->wifi_enabled && cfg->router.ssid[0] != '\0';
 
     s_auto_ap = s_have_sta && s_have_ap && !cfg->keep_ap;

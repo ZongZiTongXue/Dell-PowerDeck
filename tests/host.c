@@ -192,6 +192,7 @@ static void tests(void)
     d.online = true;
     old.online = true;
     old.val[POUT] = 300;
+    old.val[PIN_W] = 360;
     old.val[IOUT] = 2;
     old.energy_ah = 1.2;
     d.val[IOUT] = 4;
@@ -199,6 +200,7 @@ static void tests(void)
     d.val[PIN_W] = 480;
     d.sampled_ms = 1000;
     telemetry_derive(&d, &old, 600);
+    assert(fabs(d.input_wh - 420.0 / 3600.0) < 0.000001);
     assert(fabs(d.energy_wh - 0.1) < 0.001 && d.load == 70 && d.efficiency == 87.5f);
     assert(fabs(d.energy_ah - 1.200833333) < 0.000001);
     strcpy(d.mfr_model, "D495E-S1");
@@ -236,6 +238,11 @@ static void tests(void)
     event_t chip = {.kind = EV_CONDITION, .metric = EVENT_CHIP_TEMP | EVENT_LE, .threshold = 50};
     event_text(&chip, title, detail);
     assert(!strcmp(detail, "芯片温度<=50℃"));
+    chip.metric = (EVENT_OUTPUT_V + 2) | EVENT_GT;
+    chip.threshold = .0025f;
+    event_text(&chip, title, detail);
+    assert(!strcmp(detail, "输出电量>0.0025kWh"));
+    chip.threshold = 50;
     chip.metric = 11; // Persisted output power <= record.
     event_text(&chip, title, detail);
     assert(!strcmp(detail, "输出功率<=50W"));
@@ -288,10 +295,11 @@ int main(void)
     s.pm.efficiency = 92.5;
     s.pm.peak = 389.5;
     s.pm.energy_wh = 358.24;
+    strcpy(s.uuid, "D495E-S1_20EA");
     s.cfg.hold_ms = 2000;
     s.sys = (system_info_t){.chip = "ESP32-C3 r0.4",
                             .chip_temp = 47.5f,
-                            .version = "3.4.0",
+                            .version = "3.5.6",
                             .date = "Dec 25 2026",
                             .uptime = 112932,
                             .free_heap = 141024};
@@ -340,6 +348,17 @@ int main(void)
         }
         assert(visited == (1u << PAGE_COUNT) - 1 && s.page == PAGE_HOME);
     }
+    s.page = PAGE_ENERGY;
+    s.pm.energy_ah = 29.32;
+    s.pm.input_wh = 392.6;
+    for (int unit = 0; unit < 4; ++unit) {
+        s.elapsed = 5000 * unit;
+        screen_draw(&g, &s);
+        if (unit) assert(memcmp(previous + 768, buf + 768, 256));
+        memcpy(previous, buf, sizeof previous);
+    }
+    s.elapsed = 0;
+    s.page = PAGE_HOME;
     s.cfg.style = STYLE_PIXEL;
     s.pm.val[POUT] = 93; s.pm.val[VOUT] = 12.21f; s.pm.val[IOUT] = 7.62f;
     s.pm.val[PIN_W] = 100.13f; s.pm.val[VIN] = 222; s.pm.val[IIN] = 0.47f;
@@ -381,6 +400,10 @@ int main(void)
     memcpy(s.pm.val, val, sizeof val);
     s.cfg.style = STYLE_SPLIT;
     s.page = PAGE_ID;
+    strcpy(s.uuid, "D495E-S1-REV-A00_20EA");
+    s.elapsed = 0;
+    screen_draw(&g, &s);
+    frame(&g, "id-long");
     s.elapsed = 2050;
     screen_draw(&g, &s);
     frame(&g, "id2");
@@ -526,8 +549,12 @@ int main(void)
     assert(!screen_idle_mode(&idle, false));
     idle.idle_ms++;
     assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
-    idle.idle_ms += 12000;
+    idle.idle_ms += 4999;
+    assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
+    idle.idle_ms++;
     assert(screen_idle_mode(&idle, false) == SAVER_FACE);
+    idle.idle_ms += 5000;
+    assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
     idle.state = PSU_STATE_ON;
     assert(screen_idle_mode(&idle, false) == SAVER_BLANK && !screen_idle_mode(&idle, true));
     idle.alarm = 1;
@@ -540,6 +567,7 @@ int main(void)
     idle.state = PSU_STATE_ON;
     idle.cfg.saver_mode = SAVER_ROAM;
     assert(!screen_idle_mode(&idle, false));
+    s.cfg.saver_mode = SAVER_FACE;
     s.saver = SAVER_FACE;
     bool face_yellow = false, cat_yellow = false;
     for (int i = 0; i < 1440; i++) {
@@ -549,16 +577,24 @@ int main(void)
         assert(memcmp(buf, (uint8_t[1024]){0}, 1024));
     }
     assert(face_yellow);
-    for (int i = 0; i < 6; i++) {
-        s.idle_ms = i * (9600u + 800u);
+    for (int i = 0; i < 9; i++) {
+        s.idle_ms = i * 5000u;
         char name[16];
         snprintf(name, sizeof name, "sleep%d", i);
         screen_draw(&g, &s);
         frame(&g, name);
     }
-    for (int i = 0; i < 72; i++) {
+    for (int i = 0; i < 90; i++) {
         char name[20];
         snprintf(name, sizeof name, "sleep-step%d", i);
+        s.idle_ms = 500u * i;
+        screen_draw(&g, &s);
+        frame(&g, name);
+    }
+    s.saver = SAVER_ZZZ;
+    for (int i = 0; i < 72; i++) {
+        char name[20];
+        snprintf(name, sizeof name, "zzz-step%d", i);
         s.idle_ms = 800u * i;
         screen_draw(&g, &s);
         frame(&g, name);

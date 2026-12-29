@@ -8,6 +8,7 @@
 typedef struct {
     pmbus_data_t pm;
     system_info_t sys;
+    char uuid[33];
     deck_settings_t cfg;
     page_order_t order;
     psu_state_t state;
@@ -18,7 +19,7 @@ typedef struct {
     uint8_t animation_frame;
     uint8_t saver, recovery; // 255 waits for a prerequisite, 1..60 counts down
     const char *recovery_wait; // static interlock message
-    uint32_t idle_ms, output_seconds;
+    uint32_t idle_ms, output_seconds, saver_seed;
     shutdown_t shutdown;
     uint32_t elapsed, alarm;
     char sta_ip[16], ap_ip[16], ssid[33]; // Name of the interface shown on the network page

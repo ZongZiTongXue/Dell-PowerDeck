@@ -199,6 +199,9 @@ void telemetry_derive(pmbus_data_t *d, const pmbus_data_t *prev, uint16_t rated_
     d->energy_ah = prev->energy_ah;
     d->peak = prev->peak;
     uint32_t dt = d->sampled_ms - prev->sampled_ms;
+    d->input_wh = prev->input_wh;
+    if (in >= 0 && prev->val[PIN_W] >= 0 && dt <= 2500 && prev->online && d->online)
+        d->input_wh += (prev->val[PIN_W] + in) * (double)dt / 7200000.0;
     float amps = d->val[IOUT];
     if (amps >= 0 && prev->val[IOUT] >= 0 && dt <= 2500 && prev->online)
         d->energy_ah += (prev->val[IOUT] + amps) * (double)dt / 7200000.0;

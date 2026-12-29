@@ -28,7 +28,7 @@
 typedef int esp_err_t, nvs_handle_t, SemaphoreHandle_t;
 static struct {
     size_t size;
-    uint8_t buf[1024];
+    uint8_t buf[1536];
 } mem[8];
 static bool fail_write;
 static int key_index(const char *name)
@@ -78,6 +78,20 @@ static bool synced;
 bool wifi_mgr_clock_ready(void) { return synced; }
 int main(void)
 {
+    char uuid[33], ssid[33];
+    const char mac[] = "B48284A120EA";
+    assert(!panel_id(uuid, "???", mac) && !strcmp(uuid, "Dell-PowerDeck_20EA"));
+    assert(panel_id(uuid, " D750E-S1  ", mac) && !strcmp(uuid, "D750E-S1_20EA"));
+    panel_ssid(ssid, "Dell-PowerDeck", 4, uuid, mac);
+    assert(!strcmp(uuid, ssid));
+    panel_ssid(ssid, "Lab", 3, uuid, mac);
+    assert(!strcmp(ssid, "Lab_0EA"));
+    panel_ssid(ssid, "MyLab_0123", 0, uuid, mac);
+    assert(!strcmp(ssid, "MyLab_0123") && !strcmp(uuid, "D750E-S1_20EA"));
+    panel_ssid(ssid, "", 0, uuid, mac);
+    assert(!strcmp(uuid, ssid));
+    assert(panel_id(uuid, "D1100E-S0-REV0123456789012345678901", mac) && strlen(uuid) == 32);
+    puts("PASS model UUID, USB fallback, legacy and custom SSIDs, reset and length");
     events_init();
     pmbus_data_t status = {.online = true, .status_valid = true, .status_word = 0x200c};
     status.status[ST_TEMP] = 0x80;
@@ -90,14 +104,26 @@ int main(void)
     events_alarm(0, NULL, false);
     synced = true;
     events_alarm(0x10003, NULL, false);
-    for (unsigned i = 0; i < 24; i++) events_add((event_t){.kind = EV_FAN, .id = i});
+    for (unsigned i = 0; i < 54; i++) events_add((event_t){.kind = EV_FAN, .id = i});
     events_flush(100);
     memset(lists, 0, sizeof lists);
     events_init();
     events_read(true, &log);
     assert(log.count == 4 && log.rows[0].utc >= 1704067200);
     events_read(false, &log);
-    assert(log.count == 20 && log.rows[19].id == 4 && log.rows[0].id == 23);
+    assert(log.count == 50 && log.rows[49].id == 4 && log.rows[0].id == 53);
+    events_clear(true);
+    events_flush(200);
+    events_init();
+    events_read(true, &log);
+    assert(!log.count);
+    events_read(false, &log);
+    assert(log.count == 50);
+    mem[6].size = 484;
+    mem[6].buf[480] = 20;
+    events_init();
+    events_read(false, &log);
+    assert(log.count == 20 && log.rows[19].id == 34);
     events_add((event_t){.kind = EV_CONDITION});
     events_add((event_t){.kind = EV_FAN});
     event_t n;
@@ -114,7 +140,13 @@ int main(void)
     settings_init();
     cooling_t curve = *cooling_get();
     assert(curve.version == COOL_VERSION && curve.source == 2 && curve.temp[4] == 50 && curve.speed[8] == 100);
-    curve.mode = COOL_CURVE;
+    uint8_t v2[] = {2, COOL_CURVE, 1, 72, 20, 30, 35, 40, 50, 55, 60, 70, 85, 35, 35, 40, 45, 60, 70, 80, 100, 100};
+    nvs_set_blob(1, "cooling", v2, sizeof v2);
+    settings_init();
+    curve = *cooling_get();
+    assert(curve.mode == COOL_CURVE && curve.fixed == 72 && curve.source == 1);
+    for (int i = 0; i < COOL_POINTS; ++i) assert(curve.temp[i] == 10 * (i+1));
+    assert(curve.speed[0] == 35 && curve.speed[3] == 45 && curve.speed[9] == 100);
     assert(cooling_save(&curve));
     settings_init();
     assert(cooling_get()->mode == COOL_CURVE);
@@ -134,11 +166,28 @@ int main(void)
     mem[4].buf[0] = 0xff;
     settings_init();
     assert(cooling_get()->mode == COOL_AUTO);
-    assert(deck_get().profile == PROFILE_AUTO && !deck_get().self_test);
-    assert(!strcmp(settings_get()->ap_ssid, "Dell-PowerDeck"));
+    assert(deck_get().profile == PROFILE_AUTO && deck_get().self_test);
+    assert(!settings_get()->ap_ssid[0] && settings_get()->brightness == 80);
+    const cond_task_t *boost = settings_get()->cond_tasks;
+    assert(settings_get()->cond_count == 1 && boost->enabled && boost->domain == CDOM_THERMAL &&
+           boost->quantity == CTHERM_CHIP && boost->threshold == 55 && boost->compare == CCMP_GT &&
+           duration_seconds(boost) == 10 && boost->action == CACTION_FAN && boost->fan_percent == 50);
+    assert(deck_get().saver_mode == SAVER_MIX && deck_get().saver_s == 60 && deck_get().dim_s == 30);
+    assert(!deck_get().cycle_s && deck_get().boot_mode == POWER_STANDBY);
     assert(settings_get()->ap_enabled && settings_get()->wifi_enabled && !settings_get()->keep_ap);
     assert(deck_get().tx_dbm == 20 && deck_get().standby_eco);
     deck_settings_t radio = deck_get();
+    radio.oled_color = 2;
+    assert(deck_save(&radio));
+    settings_init();
+    assert(deck_get().oled_color == 2);
+    radio.oled_color = 3;
+    assert(!deck_save(&radio));
+    radio.self_test = 0;
+    nvs_set_blob(1, "deck", &radio, 40);
+    settings_init();
+    radio = deck_get();
+    assert(!radio.oled_color && !radio.self_test);
     radio.style = STYLE_METER;
     memset(&radio.radio_tag, 0xff, 3); // arbitrary pre-v2.3 padding must not invalidate user settings
     nvs_set_blob(1, "deck", &radio, sizeof radio);
@@ -266,9 +315,9 @@ int main(void)
     assert(deck_save(&idle_settings));
     settings_init();
     assert(deck_get().saver_mode == idle_settings.saver_mode);
-    idle_settings.saver_mode = 0x07;
+    idle_settings.saver_mode = 0x08;
     assert(!deck_save(&idle_settings));
-    idle_settings.saver_mode = 0x70;
+    idle_settings.saver_mode = 0x80;
     assert(!deck_save(&idle_settings));
     assert(deck_save(&d));
     d.hold_ms = 100;
@@ -284,7 +333,7 @@ int main(void)
     fail_write = false;
     assert(settings_factory_reset());
     settings_init();
-    assert(!settings_get()->period_count && !settings_get()->auto_power_on && !deck_get().self_test &&
+    assert(!settings_get()->period_count && !settings_get()->auto_power_on && deck_get().self_test &&
            settings_get_cal()->vout == .383f);
     puts("PASS NVS defaults, legacy settings, tasks, offsets, reboot, bounds and failed write");
 }

@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "events.h"
+#include "settings.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -122,7 +123,10 @@ static void renderer(void *arg)
             }
             job.data.animation_frame = index;
         }
-        events_flush(now);
+        if (settings_lock()) {
+            events_flush(now);
+            settings_unlock();
+        }
         if (!s_ready && arg && now - last_try >= 3000) {
             last_try = now;
             if (bus_enter()) {

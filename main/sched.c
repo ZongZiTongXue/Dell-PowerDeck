@@ -258,8 +258,23 @@ static bool fire_period_task(period_task_t *tk)
 
 static float condition_value(const cond_task_t *ct, const pmbus_data_t *pm, float chip_temp)
 {
-    if (ct->domain == CDOM_INPUT) return pm->val[ct->quantity == CQUANT_CURRENT ? IIN : PIN_W];
-    if (ct->domain == CDOM_OUTPUT) return pm->val[ct->quantity == CQUANT_CURRENT ? IOUT : POUT];
+    if (ct->domain == CDOM_INPUT || ct->domain == CDOM_OUTPUT) {
+        bool out = ct->domain == CDOM_OUTPUT;
+        switch (ct->quantity) {
+        case CQUANT_CURRENT: return pm->val[out ? IOUT : IIN];
+        case CQUANT_POWER: return pm->val[out ? POUT : PIN_W];
+        case CQUANT_VOLTAGE: return out && pm->vout_estimated ? NAN : pm->val[out ? VOUT : VIN];
+        case CQUANT_WH:
+        case CQUANT_KWH:
+            if (!isfinite(pm->val[out ? POUT : PIN_W])) return NAN;
+            return (out ? pm->energy_wh : pm->input_wh) / (ct->quantity == CQUANT_KWH ? 1000 : 1);
+        case CQUANT_AH: return out && isfinite(pm->val[IOUT]) ? pm->energy_ah : NAN;
+        case CQUANT_LOAD: return out ? pm->load : NAN;
+        case CQUANT_EFFICIENCY: return out ? pm->efficiency : NAN;
+        case CQUANT_RPM: return out ? pm->val[FAN1] : NAN;
+        default: return NAN;
+        }
+    }
     if (ct->domain != CDOM_THERMAL) return NAN;
     if (ct->quantity == CTHERM_CHIP) return chip_temp;
     if (ct->quantity >= CTHERM_T1 && ct->quantity <= CTHERM_T3)
@@ -339,8 +354,8 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
                 continue;
             }
             float v = condition_value(ct, pm, chip_temp);
-            bool met =
-                isfinite(v) && ((ct->compare == CCMP_GE) ? (v >= ct->threshold) : (v <= ct->threshold));
+            bool met = isfinite(v) && (ct->compare == CCMP_GE ? v >= ct->threshold :
+                ct->compare == CCMP_LE ? v <= ct->threshold : ct->compare == CCMP_GT && v > ct->threshold);
             if (!met) {
                 s_cond_since_ms[i] = 0;
                 s_cond_fired[i] = false;
@@ -359,10 +374,13 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
                 if (!s_cond_fired[i]) {
                     unsigned metric = ct->domain == CDOM_THERMAL && ct->quantity == CTHERM_CHIP
                                           ? EVENT_CHIP_TEMP : 2 * ct->domain + ct->quantity;
+                    if (ct->domain != CDOM_THERMAL && ct->quantity >= CQUANT_VOLTAGE)
+                        metric = (ct->domain == CDOM_INPUT ? EVENT_INPUT_V : EVENT_OUTPUT_V) +
+                                 ct->quantity - CQUANT_VOLTAGE;
                     events_add((event_t){.kind = ct->action == CACTION_FAN ? EV_FAN : EV_CONDITION,
                         .id = ct->id, .threshold = ct->threshold, .measured = v, .duration = ct->duration,
                         .unit = ct->duration_unit, .fan = ct->fan_percent,
-                        .metric = metric | (ct->compare == CCMP_LE ? EVENT_LE : 0)});
+                        .metric = metric | (ct->compare == CCMP_LE ? EVENT_LE : ct->compare == CCMP_GT ? EVENT_GT : 0)});
                     s_cond_fired[i] = true;
                 }
                 if (ct->action == CACTION_FAN) {

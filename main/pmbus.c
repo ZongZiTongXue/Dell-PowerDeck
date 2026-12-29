@@ -114,11 +114,13 @@ void pmbus_snapshot(pmbus_data_t *out)
     taskEXIT_CRITICAL(&s_mux);
     // A stalled bus must never provide authoritative input for automation.
     if (out->online && (uint32_t)(esp_timer_get_time() / 1000) - out->last_update_ms > 2500) {
-        double energy = out->energy_wh;
+        double energy = out->energy_wh, ah = out->energy_ah, input = out->input_wh;
         uint32_t polls = out->polls;
         telemetry_reset(out);
         out->address = s_addr7;
         out->energy_wh = energy;
+        out->energy_ah = ah;
+        out->input_wh = input;
         out->polls = polls;
     }
 }
