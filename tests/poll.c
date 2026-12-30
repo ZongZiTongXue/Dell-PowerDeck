@@ -112,6 +112,7 @@ static int i2c_master_transmit_receive(void *dev, const uint8_t *cmd, int cmdlen
 {
     unsigned reg = cmd[0];
     ++reads[reg];
+    if (cycle == 10 || cycle == 11) now += 15; // Slow but successful replies. Always collect fault detail.
     if (reg == 0x20 || reg == 0x8b) {
         assert(timeout >= 100);
         if (cycle == 0 && reads[reg] == 1) return 1;
@@ -216,6 +217,8 @@ static void ulTaskNotifyTake(int clear, int ticks)
         cfg.extended = false;
     } else {
         assert(!reads[0xa7] && isnan(d.rating));
+        assert(reads[0x79] && reads[0x7b] && reads[0x81] && !reads[0x99]);
+        assert(pmbus_diagnostics().max_poll_ms >= 270);
         assert(d.online && isnan(d.val[VOUT]) && d.raw[VOUT] == 6276);
         now += 2501;
         pmbus_snapshot(&d);
@@ -297,8 +300,13 @@ int main(void)
     assert(!repair_bus(&s_last, now+1000));
     for (int i = 1; i <= 5; ++i) repair_bus(&s_last, now + i*2500);
     assert(resets == 3);
+    assert(!repair_bus(&s_last, now + 34999));
+    assert(repair_bus(&s_last, now + 35000) && resets == 4);
+    s_last.raw_mask = 1u << VIN;
+    assert(!repair_bus(&s_last, now + 65000) && !repair_bus(&s_last, now + 65001));
+    assert(pmbus_diagnostics().offline_polls == 1 && !pmbus_diagnostics().lock_timeouts);
     s_last.status_valid = true; s_last.status_word = 0x284a;
-    assert(!repair_bus(&s_last, now+16000));
+    assert(!repair_bus(&s_last, now+66000));
     residual = true;
     s_last.status[ST_INPUT] = 0x10;
     s_last.status[ST_IOUT] = s_last.status[ST_VOUT] = s_last.status[ST_TEMP] = s_last.status[ST_CML] = 0;

@@ -2,6 +2,15 @@
 #include "settings.h"
 #include <string.h>
 
+typedef struct { bool station, hotspot, fallback; } wifi_plan_t;
+
+static inline wifi_plan_t wifi_boot_plan(const app_settings_t *cfg, bool temporary)
+{
+    bool sta = !temporary && cfg->wifi_enabled && cfg->router.ssid[0];
+    bool fallback = sta && cfg->ap_enabled && !cfg->keep_ap;
+    return (wifi_plan_t){sta, temporary || (cfg->ap_enabled && !fallback), fallback};
+}
+
 // One score per saved SSID, independent of how many APs fit in the web list.
 typedef struct {
     int8_t best[SAVED_WIFI_MAX];

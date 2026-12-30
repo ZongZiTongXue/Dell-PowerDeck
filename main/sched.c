@@ -399,7 +399,7 @@ void sched_tick(uint32_t now_ms, const pmbus_data_t *pm, bool psu_on)
 
     bool failed = fan.failed;
     fan_tick(now_ms, pm, psu_on, rule);
-    if (!failed && fan.failed) events_add((event_t){.kind = EV_FAN_FAILED});
+    if (!failed && fan.failed) events_failure((event_t){.kind = EV_FAN_FAILED}, pm, now_ms);
 
     if (time_valid && !psu_maintenance()) {
         app_settings_t *cfg = settings_get();

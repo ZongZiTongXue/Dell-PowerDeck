@@ -25,9 +25,9 @@ const iconPaths = {
   out: 'M4 20 19 5M7 5h12v12',
   arrow: 'M3 12h17m-6-6 6 6-6 6',
   warning: 'M12 3 2 21h20L12 3ZM12 10v4m0 3v.2',
-  fan: 'M10 10C2 4 13-1 14 5l-1 5c7-8 12 3 6 4l-5-1c8 7-3 12-4 6l1-5C4 22-1 11 5 10l5 1Z',
+  fan: 'M12 11a1 1 0 0 0-1 1a1 1 0 0 0 1 1a1 1 0 0 0 1-1a1 1 0 0 0-1-1m.5-9c4.5 0 4.61 3.57 2.25 4.75c-.99.49-1.43 1.54-1.62 2.47c.48.2.9.51 1.22.91c3.7-2 7.68-1.21 7.68 2.37c0 4.5-3.57 4.6-4.75 2.23c-.5-.99-1.56-1.43-2.49-1.62c-.2.48-.51.89-.91 1.23c1.99 3.69 1.2 7.66-2.38 7.66c-4.5 0-4.59-3.58-2.23-4.76c.98-.49 1.42-1.53 1.62-2.45c-.49-.2-.92-.52-1.24-.92C5.96 15.85 2 15.07 2 11.5C2 7 5.56 6.89 6.74 9.26c.5.99 1.55 1.42 2.48 1.61c.19-.48.51-.9.92-1.22C8.15 5.96 8.94 2 12.5 2',
 };
-const svg = (k) =>
+const svg = (k) => k === 'fan' ? '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + iconPaths.fan + '"/></svg>' :
   `<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="${iconPaths[k]}"/></svg>`;
 const pages = {
   overview: ['电源总览', '总览', 'grid'],
@@ -57,7 +57,7 @@ for (const [id, ids] of [
     )
     .join('');
 const demo = location.protocol === 'file:',
-  styles = ['输入 / 输出', '功率仪表', '复古窗口', '英文像素', '九项数据', '双路功率'],
+  styles = ['输入 / 输出', '功率仪表', '复古窗口', '英文像素', '九项数据', '功率曲线'],
   profiles = ['自动识别', 'D495E-S1', '标准 LINEAR16', '只看原始电压'];
 const events = [
   '下一页',
@@ -107,6 +107,11 @@ $('styles').innerHTML = styles
   )
   .join('');
 fields('panelColor', [['oled_color', 'OLED 配色', ['黄蓝双色', '纯蓝', '纯白']]]);
+fields('panelClock', [['oled_fast', 'OLED 通信速率', ['100 kHz · 标准', '400 kHz · 高速']]]);
+fields('webRefresh', [
+  ['web_slow', '数据刷新间隔', ['0.5 秒', '1 秒']],
+  ['web_direct', '数字变化方式', ['平滑滚动', '直接更新']],
+]);
 function drawOLED(el, data) {
   const color = +$('appearance').elements.oled_color.value;
   const ctx = el.getContext('2d'),
@@ -170,13 +175,15 @@ const saverModes = [
   '常亮显示', '颜文字 · 随机漫游', '关闭屏幕', '月薪喵 · 缩小微移',
   '月薪喵 · 原尺寸', '月薪喵 · 半屏漫游', '月薪喵与颜文字 · 轮换', '流水 zzZ',
 ];
+const idleDelays = [
+  [0, '不触发'], [10, '10 秒'], [30, '30 秒'], [60, '1 分钟'], [120, '2 分钟'],
+  [300, '5 分钟'], [600, '10 分钟'], [1800, '30 分钟'], [3600, '1 小时'],
+];
 fields('idleFields', [
   ['saver_mode', '电源待机时', saverModes],
+  ['saver_s', '待机无操作时长', idleDelays],
   ['saver_on', '输出运行时', saverModes],
-  ['saver_s', '无操作时长', [
-    [0, '不触发'], [10, '10 秒'], [30, '30 秒'], [60, '1 分钟'], [120, '2 分钟'],
-    [300, '5 分钟'], [600, '10 分钟'], [1800, '30 分钟'], [3600, '1 小时'],
-  ]],
+  ['saver_on_s', '输出无操作时长', idleDelays],
 ]);
 // Reuse the SSD1306 buffers produced by tests/render.py. Fetch only when visible.
 let idleField = 'saver_mode', idleStart = 0, idleTimer, idleVisible = false, idleLoading = false;
@@ -192,12 +199,43 @@ function idleFrame(list, index) {
   }
   return list[index] = dst;
 }
+// Match the firmware's triangular path and count every crossing, including skipped frames.
+function travel(ms, period, span) {
+  const phase = (ms + period / 2) % (2 * period);
+  return Math.round(Math.min(phase, 2 * period - phase) * span / period);
+}
+function impacts(ms) {
+  return Math.floor((ms + 3600) / 7200) + Math.floor((ms + 2400) / 4800);
+}
+function facePreview(faces, ms, mixed) {
+  // Same shuffle as the panel, with a reproducible preview seed of zero.
+  function hash(n) {
+    n = (n + 0x9e3779b9) >>> 0;
+    n = Math.imul(n ^ (n >>> 16), 0x7feb352d);
+    n = Math.imul(n ^ (n >>> 15), 0x846ca68b);
+    return (n ^ (n >>> 16)) >>> 0;
+  }
+  const step = Math.floor(impacts(ms) / (mixed ? 2 : 1)), order = [0,1,2,3,4,5,6,7,8];
+  let random = hash(Math.floor(step / 9));
+  for (let i = 8; i > 1; --i) {
+    const j = 1 + random % i;
+    [order[i], order[j]] = [order[j], order[i]];
+    random = hash(random);
+  }
+  const sprite = idleFrame(faces, order[step % 9]), out = new Uint8Array(1024);
+  const left = travel(ms, 7200, 57), top = travel(ms, 4800, 41);
+  for (let y = 0; y < 23; ++y) for (let x = 0; x < 71; ++x) {
+    if (sprite[((21 + y) >> 3) * 128 + 29 + x] & (1 << ((21 + y) & 7)))
+      out[((top + y) >> 3) * 128 + left + x] |= 1 << ((top + y) & 7);
+  }
+  return out;
+}
 function catPreview(frame, mode, ms) {
   if (mode === 4) return frame;
   const bounce = (v, span) => span - Math.abs(Math.floor(v) % (2 * span) - span);
   const half = mode === 5, out = new Uint8Array(1024);
-  const left = half ? bounce(ms / 120 + 32, 64) : 2 + bounce(ms / 500 + 6, 12);
-  const top = half ? bounce(ms / 150 + 16, 32) : 1 + bounce(ms / 800 + 3, 6);
+  const left = half ? travel(ms, 7200, 64) : 2 + bounce(ms / 500 + 6, 12);
+  const top = half ? travel(ms, 4800, 32) : 1 + bounce(ms / 800 + 3, 6);
   const bit = (x, y) => frame[(y >> 3) * 128 + x] >> (y & 7) & 1;
   // Same area weights as salary_cat_draw(), including the 2-of-4 half-size threshold.
   for (let y = 0; y < (half ? 32 : 56); ++y) {
@@ -215,8 +253,8 @@ function paintIdle() {
   clearTimeout(idleTimer);
   if (!idleVisible || document.hidden || $('display').hidden) return;
   const f = $('appearance').elements, now = Math.floor(performance.now() - idleStart);
-  const selected = +f[idleField].value, delay = +f.saver_s.value;
-  const mode = selected === 6 ? (Math.floor(now / 5000) % 2 ? 1 : 5) : selected;
+  const selected = +f[idleField].value, delay = +f[idleField === 'saver_on' ? 'saver_on_s' : 'saver_s'].value;
+  const mode = selected === 6 ? (impacts(now) % 2 ? 1 : 5) : selected;
   const caption = saverModes[mode] + (selected === 6 ? ' · 轮换中' : '') + (!delay && selected ? ' · 未启用' : '');
   if ($('idleCaption').textContent !== caption) put('idleCaption', caption);
   if (!mode) return drawOLED($('idleCanvas'), sample(+f.style.value || 0, +previewPage.value));
@@ -232,13 +270,11 @@ function paintIdle() {
     return;
   }
   const {cat, faces, zzz} = window.saverFrames;
-  const sequence = mode === 7 ? zzz : mode === 1 ? faces : null;
-  const tick = mode === 1 ? 500 : 800;
-  const elapsed = selected === 6 ? Math.floor(now / 10000) * 5000 + now % 5000 : now;
-  const frame = sequence ? idleFrame(sequence, Math.floor(elapsed / tick) % sequence.length)
+  const frame = mode === 7 ? idleFrame(zzz, Math.floor(now / 800) % zzz.length)
+    : mode === 1 ? facePreview(faces, now, selected === 6)
     : catPreview(idleFrame(cat, Math.floor(now / 30) % cat.length), mode, now);
   drawOLED($('idleCanvas'), frame);
-  idleTimer = setTimeout(paintIdle, sequence ? tick - elapsed % tick : Math.min(30, 5000 - now % 5000));
+  idleTimer = setTimeout(paintIdle, mode === 7 ? 800 - now % 800 : mode === 1 ? 50 : 30);
 }
 function chooseIdle(field = idleField) {
   idleField = field;
@@ -247,7 +283,7 @@ function chooseIdle(field = idleField) {
   paintIdle();
 }
 for (const b of all('[data-idle]')) b.onclick = () => chooseIdle(b.dataset.idle);
-$('idleFields').addEventListener('change', e => chooseIdle(e.target.name === 'saver_s' ? idleField : e.target.name));
+$('idleFields').addEventListener('change', e => chooseIdle(e.target.name.startsWith('saver_on') ? 'saver_on' : 'saver_mode'));
 new IntersectionObserver(([entry]) => {
   idleVisible = entry.isIntersecting;
   if (idleVisible) chooseIdle(); else clearTimeout(idleTimer);
@@ -420,7 +456,7 @@ fields('bootFields', [
   ['fast_boot', '<span class="fastBoot"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24"><path fill="currentColor" d="M14 1 3 14h8l-1 9 11-14h-8z"/></svg>Fast Boot</span>', 'check'],
   ['self_test', '带输出自检', 'check'],
   ['ac_recover', 'AC 恢复输出', 'check'],
-  ['ac_delay', '恢复延迟（秒）', 'number', 'min="0" max="60" value="5"'],
+  ['ac_delay', '恢复延迟（秒）', 'number', 'min="0" max="60" value="10"'],
 ]);
 function bootHint() {
   const f = $('advanced').elements;
@@ -513,24 +549,36 @@ const span = (n) =>
 const safe = (x) => String(x ?? '').replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
 // Only the displayed text is interpolated. Controls and alarms always use the newest sample.
 const liveValues = new Map();
-let rolling = 0;
+let rolling = 0, lastRefresh = 0, refreshGap = 500;
+function rollDuration(from, to, precision, gap) {
+  const steps = Math.abs(to - from) * 10 ** precision;
+  const distance = Math.min(1, Math.log10(1 + steps) / 3);
+  return Math.min(460, Math.max(110, gap * (0.36 + 0.54 * distance)));
+}
 function rollFrame(now) {
   rolling = 0;
   for (const [el, a] of liveValues) {
-    const t = Math.max(0, Math.min(1, (now - a.start) / 320));
-    if (t === 1 || document.hidden || !el.isConnected || reduced.matches) {
+    const t = Math.max(0, Math.min(1, (now - a.start) / a.duration));
+    if (t === 1 || cfg.web_direct || !online || d.alarm || document.hidden || !el.isConnected || reduced.matches) {
       el.textContent = a.target;
       liveValues.delete(el);
       continue;
     }
-    const value = a.from + (a.to - a.from) * (1 - (1 - t) ** 3);
+    // Smooth acceleration and braking, with no filter blur or overshoot.
+    const eased = t * t * (3 - 2 * t);
+    const value = a.from + (a.to - a.from) * eased;
     const text = a.prefix + value.toFixed(a.precision) + a.unit;
     if (text !== el.textContent) el.textContent = text;
   }
   if (liveValues.size) rolling = requestAnimationFrame(rollFrame);
 }
 function liveText(el, target) {
-  if (liveValues.get(el)?.target === target) return;
+  if (cfg.web_direct) {
+    liveValues.delete(el);
+    if (el.textContent !== target) el.textContent = target;
+    return;
+  }
+  if (liveValues.get(el)?.target === target && online && !d.alarm && !document.hidden && !reduced.matches) return;
   liveValues.delete(el);
   if (target === el.textContent) return;
   const number = /^(实测 |~)?(-?\d+(?:\.\d+)?)([^\d]*)$/;
@@ -540,8 +588,10 @@ function liveText(el, target) {
     el.textContent = target;
     return;
   }
-  liveValues.set(el, {target, start: performance.now(), from: +old[2], to: +next[2],
-    prefix: next[1] || '', unit: next[3], precision: next[2].split('.')[1]?.length || 0});
+  const precision = next[2].split('.')[1]?.length || 0;
+  const from = +old[2], to = +next[2];
+  liveValues.set(el, {target, start: performance.now(), from, to, precision,
+    prefix: next[1] || '', unit: next[3], duration: rollDuration(from, to, precision, refreshGap)});
   if (!rolling) rolling = requestAnimationFrame(rollFrame);
 }
 function rows(id, arr) {
@@ -589,7 +639,7 @@ let d = {},
   trendRetryAt = 0,
   energyUnit = 'auto';
 const sampleData = {
-  fw: '3.5.6',
+  fw: '3.6.8',
   chip: 'ESP32-C3 r0.4',
   build_date: 'Dec 22 2026',
   build_time: '10:35:42',
@@ -659,6 +709,8 @@ const sampleData = {
   address: 88,
   profile: 1,
   polls: 3467,
+  reset_cause: 'POWERON', nvs_attempts: 3, nvs_errors: 0,
+  oled_errors: 0, bus_waits: 0, bus_resets: 0, pm_misses: 0, pm_max_ms: 83,
   failed: 0,
   age_ms: 127,
   free_heap: 141024,
@@ -674,13 +726,13 @@ const mock = {
     click: 0,
     double_click: 2,
     triple_click: 1,
-    oled_color: 0,
+    oled_color: 0, oled_fast: 0, web_slow: 0, web_direct: 0,
     extended: 0,
     self_test: 0,
     boot_mode: 0,
     fast_boot: 0,
-    ac_recover: 0,
-    ac_delay: 5,
+    ac_recover: 1,
+    ac_delay: 10,
     linear_offset: 0,
     temp3_offset: 0,
     pages: defaultPages.map((p) => p[0]),
@@ -688,8 +740,9 @@ const mock = {
     hold_ms: 2000,
     dim_s: 30,
     saver_mode: 6,
-    saver_on: 0,
-    saver_s: 60,
+    saver_on: 6,
+    saver_s: 30,
+    saver_on_s: 60,
     max_minutes: 0,
     cycle_s: 0,
     scroll_speed: 24,
@@ -712,6 +765,15 @@ const mock = {
     threshold: 55, duration: 10, duration_unit: 1, action: 1, fan_percent: 50}] },
 };
 function simulate(path, body, del) {
+  if (path === 'connect') {
+    if (!mock.settings.routers.some(ap => ap.name === body.ssid)) throw Error('请先保存这个 Wi-Fi');
+    Object.assign(sampleData, {connecting_ssid:body.ssid, connected_ssid:'', sta_ip:'', sta_connected:false});
+    clearTimeout(simulate.join);
+    simulate.join = setTimeout(() => {
+      Object.assign(sampleData, {connecting_ssid:'', connected_ssid:body.ssid, sta_ip:'192.168.31.158', sta_connected:true});
+    }, 1800);
+    return {ok:true};
+  }
   if (path === 'scan')
     return {
       networks: [
@@ -726,7 +788,10 @@ function simulate(path, body, del) {
     return {ok:true};
   }
   if (path === 'events') return mock.events ??= {
-    errors: [{code:'E003', title:'AC 输入异常', utc:1704067200}, {code:'P203', title:'温度偏高', utc:0}],
+    errors: [{code:'P402', title:'输出功率超限', alarm:true, detail:'请降低负载 · 同时报出 P404、P405', utc:1704067200,
+      sample:{online:true, age_ms:8, peak:526.4, peak_ms:508, rating:495, pin:552.1, pout:503.2, vin:230.4,
+        iin:2.43, vout:12.20, iout:41.25, rpm:9080, t1:43.2, t2:54.7, t3:40, status:0x4000}},
+      {code:'P203', title:'温度偏高', alarm:true, detail:'请检查散热', utc:0}],
     actions: [{code:'A802', title:'条件关机', detail:'输出功率>=250W', task:3, duration:5, duration_unit:1, value:262.4, utc:1704067230}],
   };
   if (path === 'trend') {
@@ -809,6 +874,7 @@ function simulate(path, body, del) {
       if (sampleData.state === 'FAULT') simulate('power', { on: false });
       Object.assign(sampleData, {
         ac_ok: true,
+        alarms: [],
         alarm_code: 0,
         alarm_id: '',
         alarm: '',
@@ -1019,7 +1085,7 @@ function submit(id, fn) {
     if (btn.disabled) return;
     btn.disabled = true;
     try {
-      await fn();
+      await fn(btn);
     } catch (err) {
       await error(err);
     } finally {
@@ -1147,11 +1213,27 @@ function render() {
         ? '关闭输出'
         : '开启输出';
   show('clear', !recovering && (fault || d.alert));
-  show('alarm', !!d.alarm);
-  $('alarm').classList.toggle('faultBlink', !!d.alarm);
+  const active = d.alarms?.length ? d.alarms : d.alarm ? [{code:d.alarm_id, title:d.alarm, hint:d.alarm_hint}] : [];
   const faultTitle = [d.alarm_id, d.alarm].filter(Boolean).join(' · ');
-  put('alarm', [faultTitle, recovering ? recoverText : d.recovery_wait, '查看诊断'].filter(Boolean).join(' · '));
-  put('faultDetail', d.alarm_code ? [faultTitle, d.alarm_hint].filter(Boolean).join('，') : '当前无活动告警');
+  const banners = $('alarm');
+  show('alarm', active.length > 0);
+  // Reuse each banner across polls so focus and transitions survive countdown ticks.
+  for (const [i, a] of active.entries()) {
+    let el = banners.children[i];
+    if (!el) {
+      el = document.createElement('button');
+      el.innerHTML = svg('warning') + '<b></b><span></span>' + svg('arrow');
+      banners.append(el);
+    }
+    el.className = 'alert' + (fault && !i ? ' critical' : '');
+    if (el.querySelector('b').textContent !== a.code) el.querySelector('b').textContent = a.code;
+    const text = [a.title, !i && (recovering ? recoverText : d.recovery_wait)].filter(Boolean).join(' · ');
+    if (el.querySelector('span').textContent !== text) el.querySelector('span').textContent = text;
+    el.title = (a.hint || '') + ' · 查看诊断';
+  }
+  while (banners.children.length > active.length) banners.lastElementChild.remove();
+  const summaries = active.map(a => [a.code, a.title, a.hint].filter(Boolean).join(' · '));
+  put('faultDetail', summaries.join('\n') || '当前无活动告警');
   all('[data-value]').forEach((el) => {
     let k = el.dataset.value;
     if (k === 'load' && d.load > 0 && d.load < 0.1) {
@@ -1237,6 +1319,11 @@ function render() {
     ['协议修订 / 能力', hex(d.revision) + ' / ' + hex(d.capability)],
     ['最近采样', fmt(d.age_ms, 0, ' ms 前')],
     ['采样轮数 / 本轮基础读取失败', d.polls + ' / ' + d.failed],
+    ['OLED 写失败 / PMBus 无响应', (d.oled_errors ?? '—') + ' / ' + (d.pm_misses ?? '—')],
+    ['总线等待超时 / 复位尝试', (d.bus_waits ?? '—') + ' / ' + (d.bus_resets ?? '—')],
+    ['开机以来最长采样', fmt(d.pm_max_ms, 0, ' ms')],
+    ['配置与日志写入 / 失败', (d.nvs_attempts ?? '—') + ' / ' + (d.nvs_errors ?? '—')],
+    ['本次启动原因', d.reset_cause ?? '—'],
     ['功率损耗', fmt(d.loss, 1, ' W')],
   ]);
   put('word', hex(d.status_word, 4));
@@ -1353,10 +1440,9 @@ function render() {
     ['升级槽容量', fmt(d.slot_size / 1048576, 3, ' MiB')],
     ['OLED', d.oled ? '已初始化' : '未检测到'],
   ]);
-  put(
-    'netInfo',
-    `${d.temporary_ap ? '临时热点' : '热点'} ${d.ap_name || ''} ${d.ap_ip || '未开启'}　路由器 ${d.connected_ssid || ''} ${d.sta_ip || '未连接'}${d.ap_ip && !net.ap_pass_set ? '。当前配置为开放热点，建议设置密码。' : ''}`,
-  );
+  updateWifiStatus();
+  put('netInfo', d.ap_ip ? (d.temporary_ap ? '临时热点 ' : '设备热点 ') + (d.ap_name || '') + ' · ' + d.ap_ip +
+      (!net.ap_pass_set ? '。当前配置为开放热点，建议设置密码。' : '') : '设备热点未开启');
   $('factoryReset').disabled = $('reboot').disabled = !online || d.state !== 'OFF' || updating || rebooting;
   $('install').disabled = d.state !== 'OFF' || !$('file').files.length || updating || demo;
   if (!updating)
@@ -1368,23 +1454,24 @@ function render() {
           ? '请先关闭输出并清除故障。'
           : '升级完成后自动重启。设置、校准和任务会保留。',
     );
-  const recoveryMessage = '输出已关断。' + recoverText + '。\n按 BOOT 或点击“取消恢复”可阻止自动启动。';
+  const others = summaries.length > 1 ? '\n' + summaries.slice(1).join('\n') : '';
+  const recoveryMessage = '输出已关断。' + recoverText + '。\n按 BOOT 或点击“取消恢复”可阻止自动启动。' + others;
   const modal = $('modal');
-  if (modal.open && modal.dataset.tone === 'fault' && $('modalTitle').textContent.startsWith('E003')) {
-    if (recovering) put('message', recoveryMessage);
-    else if (!d.alarm_code || ($('confirm').textContent === '取消恢复' && d.alarm_code === lastAlarm))
+  const faultMessage = recovering ? recoveryMessage : [
+    fault ? '输出已关断。排除故障后再清除锁存。' : '设备告警',
+    (d.alarm_hint || '') + others,
+    Number.isFinite(d.status_word) ? '状态字 ' + hex(d.status_word, 4) : '',
+  ].filter(Boolean).join('\n');
+  if (modal.open && lastAlarm && /^(fault|warning)$/.test(modal.dataset.tone) &&
+      /^(取消恢复|查看诊断)$/.test($('confirm').textContent)) {
+    if (!d.alarm_code || (!recovering && $('confirm').textContent === '取消恢复' && d.alarm_code === lastAlarm))
       modal._closeDialog?.(false);
+    else if (d.alarm_code === lastAlarm && $('message').textContent !== faultMessage) put('message', faultMessage);
   }
   if (d.alarm_code && d.alarm_code !== lastAlarm)
     dialog(
       faultTitle || '未知错误',
-      recovering ? recoveryMessage : [
-        fault ? '输出已关断。排除故障后再清除锁存。' : '设备告警',
-        d.alarm_hint,
-        Number.isFinite(d.status_word) ? '状态字 ' + hex(d.status_word, 4) : '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      faultMessage,
       recovering ? '取消恢复' : '查看诊断',
       true,
       fault ? 'fault' : 'warning',
@@ -1394,8 +1481,55 @@ function render() {
     });
   lastAlarm = d.alarm_code;
 }
+// Use the plotted timestamps, including preloaded device history. Never invent
+// a value in a gap or trigger an extra device request on pointer movement.
+let plotted, trendPointer;
+function hideSample() {
+  trendPointer = null;
+  $('trendFocus').hidden = true;
+}
+function showSample() {
+  if (!plotted || !trendPointer) return;
+  const {points, x, y, w, h, now, sec} = plotted;
+  const {left, top} = $('trend').getBoundingClientRect();
+  const px = trendPointer.x - left, py = trendPointer.y - top;
+  if (px < 41 || px > w - 6 || py < 0 || py > h - 23) return hideSample();
+  const target = now - (w - 6 - px) * sec * 1000 / (w - 47);
+  let sample = null, distance = 3000;
+  for (const a of points) {
+    const delta = Math.abs(a[0] - target);
+    if (delta <= distance && (Number.isFinite(a[1]) || Number.isFinite(a[2]))) {
+      sample = a;
+      distance = delta;
+    }
+  }
+  if (!sample) { $('trendFocus').hidden = true; return; }
+  const tip = $('trendTip'), pos = x(sample[0]) + 'px';
+  $('trendFocus').hidden = false;
+  $('trendGuide').style.left = pos;
+  tip.querySelector('time').textContent = new Date(sample[0] + 28800000).toISOString().slice(11, 19) + ' · 北京时间';
+  const rows = tip.querySelectorAll('b');
+  for (const [i, dot] of [$('trendIn'), $('trendOut')].entries()) {
+    const v = sample[i + 1];
+    dot.hidden = !Number.isFinite(v);
+    rows[i].textContent = dot.hidden ? '—' : v.toFixed(1) + ' W';
+    if (!dot.hidden) { dot.style.left = pos; dot.style.top = y(v) + 'px'; }
+  }
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  tip.style.left = Math.max(0, px + tw + 14 <= w ? px + 14 : px - tw - 14) + 'px';
+  tip.style.top = Math.max(0, Math.min(h - th, py - th / 2)) + 'px';
+}
+function inspectTrend(e) {
+  trendPointer = {x: e.clientX, y: e.clientY};
+  showSample();
+}
+$('trend').onpointermove = $('trend').onpointerdown = inspectTrend;
+$('trend').onpointerleave = e => { if (e.pointerType !== 'touch') hideSample(); };
+$('trend').onpointercancel = hideSample;
+document.addEventListener('pointerdown', e => { if (e.target !== $('trend')) hideSample(); });
+window.addEventListener('scroll', hideSample, {passive: true, capture: true});
 function chart() {
-  if (tab !== 'overview') return;
+  if (tab !== 'overview') return hideSample();
   const el = $('trend'),
     ctx = el.getContext('2d'),
     w = el.clientWidth,
@@ -1466,6 +1600,8 @@ function chart() {
       ctx.fill();
     }
   }
+  plotted = {points, x, y, w, h, now, sec};
+  showSample();
 }
 $('range').onchange = chart;
 window.addEventListener('resize', chart);
@@ -1494,6 +1630,12 @@ if (demo) {
         alarm: id === 'P408' ? '疑似输出短路' : '输出过流',
         alarm_hint: id === 'P408' ? '过流伴低压，请断电检查负载和接线。' : '请检查负载和短路',
         status_word: 0x4010, flags: 'IOUT,OC',
+      });
+    } else if (id === 'multi') {
+      Object.assign(sampleData, {
+        alarm_code: 0x5000b, alarm_id: 'P402', alarm: '输出功率超限', alarm_hint: '请降低负载 · 同时报出 P404、P405',
+        alarms: [{code:'P402',title:'输出功率超限',hint:'请降低负载 · 同时报出 P404、P405'},
+          {code:'P203',title:'温度偏高',hint:'请检查散热'}, {code:'P503',title:'风扇 1 告警',hint:'请检查转速'}],
       });
     } else if (id === 'P201') {
       Object.assign(sampleData, {
@@ -1527,6 +1669,31 @@ if (demo) {
 let journal, journalBusy = false, group = 'errors', journalRetry = 0;
 const eventTime = (e) => e.utc ? new Date((e.utc + 28800) * 1000).toISOString().slice(0, 19).replace('T', ' ') : '未校时';
 const eventUnit = (e) => e.detail?.match(/(℃|kWh|Wh|Ah|W|A|V|%|RPM)$/)?.[0] || '';
+const sampleFields = [
+  ['pout','输出功率','W',1], ['vout','输出电压','V',2], ['iout','输出电流','A',2],
+  ['pin','输入功率','W',1], ['vin','输入电压','V',1], ['iin','输入电流','A',2],
+  ['t1','T1','℃',1], ['t2','T2','℃',1], ['t3','T3','℃',1], ['rpm','风扇','RPM',0],
+];
+function faultDetails(e) {
+  const s = e.sample;
+  const note = (text) => '<p>' + safe(text) + '</p>';
+  if (!s) return e.alarm || !e.detail ? note('这条记录没有保存采样值。') : note('记录时间 · ' + eventTime(e));
+  let html = '';
+  if (Number.isFinite(s.peak)) {
+    const delta = s.peak - s.rating;
+    html += '<div class="peakRow">触发前 2 秒内输出峰值 <strong>' + fmt(s.peak,1,' W') + '</strong>' +
+      (s.rating > 0 ? ' · 额定 ' + fmt(s.rating,0,' W') + (delta > 0 ? ' · 超出额定 ' + fmt(delta,1,' W') + '（' + fmt(100*delta/s.rating,1,'%') + '）' : '') : '') + '</div>';
+  }
+  if (s.online) {
+    html += '<div class="sampleGrid">' + sampleFields.map(([k,label,unit,digits]) =>
+      '<div>' + label + (k === 'vout' && s.estimated ? '（估算）' : '') + '<b>' + fmt(s[k],digits,' '+unit) + '</b></div>').join('') +
+      '<div>状态字<b>' + hex(s.status,4) + '</b></div><div>额定功率<b>' + fmt(s.rating,0,' W') + '</b></div></div>';
+  }
+  html += note([s.online ? '读数采于触发前 ' + s.age_ms + ' ms' : '触发时 PMBus 无有效读数',
+    Number.isFinite(s.peak_ms) ? '峰值采于触发前 ' + s.peak_ms + ' ms' : '',
+    '仅含实际采样点，短暂尖峰可能未被采到。'].filter(Boolean).join(' · '));
+  return html;
+}
 function paintJournal() {
   const box = $('journalRows');
   $('errTab').setAttribute('aria-pressed', group === 'errors');
@@ -1536,7 +1703,8 @@ function paintJournal() {
   box.replaceChildren();
   if (!entries.length) box.textContent = group === 'errors' ? '暂无故障和告警' : '暂无自动化动作';
   for (const e of entries) {
-    const row = document.createElement('div');
+    const errorRow = group === 'errors';
+    const row = document.createElement(errorRow ? 'summary' : 'div');
     const when = eventTime(e);
     const detail = [e.task ? '#' + e.task : '', e.detail,
       e.duration ? '持续 ' + durationLabel(e) : '',
@@ -1545,7 +1713,15 @@ function paintJournal() {
     row.className = 'eventRow ' + group;
     row.innerHTML = '<code>' + safe(e.code) + '</code><strong>' + safe(e.title) + '</strong><time>' + when + '</time>' +
       (detail ? '<small>' + safe(detail) + '</small>' : '');
-    box.append(row);
+    if (errorRow) {
+      const entry = document.createElement('details');
+      entry.className = 'faultEntry';
+      const panel = document.createElement('div');
+      panel.className = 'samplePanel';
+      panel.innerHTML = faultDetails(e);
+      entry.append(row, panel);
+      box.append(entry);
+    } else box.append(row);
   }
 }
 async function loadJournal() {
@@ -1632,7 +1808,7 @@ async function loadSettings() {
   fill('appearance', { ...net, ...cfg });
   previewStyles();
   chooseIdle();
-  fill('advanced', { boot_mode: +!!net.auto_power_on, ac_delay: 5, ...net, ...cfg });
+  fill('advanced', { boot_mode: +!!net.auto_power_on, ac_delay: 10, ...net, ...cfg });
   syncRatingOptions();
   bootHint();
   fillNetwork();
@@ -1662,9 +1838,17 @@ async function loadTrend() {
   }
 }
 
+function nextRefreshDelay(elapsed) {
+  if (document.hidden) return 3000;
+  if (!online) return 1200;
+  if (d.state === 'STARTING') return 180;
+  // Maintain the selected cadence without overlapping requests on a slow link.
+  return Math.max(100, (cfg.web_slow ? 1000 : 500) - elapsed);
+}
 async function refresh() {
   if (updating || rebooting || refreshBusy) return;
   refreshBusy = true;
+  const started = performance.now();
   try {
     const item = await api('status');
     const stamp = Date.now() - (Number.isFinite(item.age_ms) ? Math.max(0, item.age_ms) : 0);
@@ -1681,11 +1865,17 @@ async function refresh() {
     }
     if (!online || (historyData.length && stamp - historyData[historyData.length-1][0] > 2500))
       trendLoaded = false;
+    const now = performance.now();
+    refreshGap = lastRefresh && online ? Math.max(150, Math.min(650, now - lastRefresh)) : 500;
+    lastRefresh = now;
     d = item;
+    const khz = demo ? (cfg.oled_fast ? 400 : 100) : d.oled_khz;
+    put('clockActual', !d.oled || !khz ? '等待屏幕初始化' :
+      '当前通信速率 ' + khz + ' kHz' + (cfg.oled_fast && khz === 100 ? ' · 高速未生效，请检查总线或切回标准模式' : ''));
     online = true;
     const modal = $('modal');
     if (modal.open && modal.dataset.reason === 'disconnect') await modal._closeDialog?.(false);
-    if (!demo && item.sta_connected && !lastStaConnected)
+    if (!demo && !joinTarget && item.sta_connected && !lastStaConnected)
       toast('联网成功 · ' + (item.sta_ip || '已获取地址'));
     lastStaConnected = !!item.sta_connected;
     render();
@@ -1701,7 +1891,9 @@ async function refresh() {
     if (updating || rebooting) return;
     put('chipResult', '连接中断，等待设备自动重连');
     for (const id of ['cpuRange', 'txLimit', 'staSignal']) put(id, '—');
-    put('netInfo', '连接中断，等待设备重新连接');
+    $('wifiStatus').dataset.state = 'off';
+    put('wifiStatus', '网页已断开 · 路由器状态未知');
+    put('netInfo', joinTarget ? '请连接目标网络，在 OLED 网络页查看新 IP。' : '连接中断，等待设备重新连接');
     put('sensorState', '已断开');
     put('chipNow', '—');
     put('link', '连接中断');
@@ -1709,8 +1901,10 @@ async function refresh() {
     $('power').disabled = $('install').disabled = $('factoryReset').disabled = $('reboot').disabled = true;
     const wasOnline = online;
     online = false;
+    routerKey = '';
+    if (wasOnline) renderRouters();
     if (wasOnline && !$('modal').open)
-      dialog('连接中断', '界面保留上次读数，正在尝试重新连接。', '知道了', false, 'warning', 'disconnect');
+      dialog(joinTarget ? '正在切换 Wi-Fi' : '连接中断', joinTarget ? '输出不受影响。请连接目标网络，在 OLED 网络页查看新 IP。若连接失败，请通过原网络或设备热点重试。' : '界面保留上次读数，正在尝试重新连接。', '知道了', false, 'warning', 'disconnect');
     renderClock();
     renderFan();
     lastAlarm = 0;
@@ -1718,10 +1912,7 @@ async function refresh() {
     refreshBusy = false;
     clearTimeout(timer);
     if (!updating && !rebooting)
-      timer = setTimeout(
-        refresh,
-        document.hidden ? 3000 : !online ? 1200 : d.state === 'STARTING' ? 180 : 500,
-      );
+      timer = setTimeout(refresh, nextRefreshDelay(performance.now() - started));
   }
 }
 async function post(path, payload = {}, msg = '设置已保存', del = false) {
@@ -1808,6 +1999,41 @@ submit('advanced', async () => {
   net.auto_power_on = v.boot_mode === 1;
 });
 let nearby = [];
+let routerKey = '', joinTarget = '', joinUntil = 0, joinStarted = 0;
+function updateWifiStatus() {
+  const name = d.sta_connected && d.sta_ip ? d.connected_ssid : '';
+  const waiting = d.connecting_ssid;
+  const now = performance.now();
+  const issue = d.wifi_errors?.find(e => e.name === joinTarget);
+  if (joinTarget && now > joinStarted + 1050) {
+    if (name === joinTarget) {
+      toast('已连接 ' + name + ' · ' + d.sta_ip + '，新地址见 OLED 网络页');
+      joinTarget = '';
+    } else if (issue && (!waiting || waiting !== joinTarget || now > joinUntil)) {
+      toast(joinTarget + ' · ' + issue.message, 'warn');
+      joinTarget = '';
+    } else if (now > joinUntil) joinTarget = '';
+  }
+  const target = joinTarget || waiting;
+  $('wifiStatus').dataset.state = target ? 'busy' : name ? 'ok' : 'off';
+  put('wifiStatus', target ? '正在连接 · ' + target : name ? '已连接 · ' + name + ' · ' + d.sta_ip : '路由器未连接');
+  const key = JSON.stringify([name, target, d.wifi_errors]);
+  if (routerKey !== key) {
+    routerKey = key;
+    renderRouters();
+  }
+}
+async function connectRouter(name) {
+  if (!name) throw Error('请先选择或输入 Wi-Fi 名称');
+  if (!online || updating || rebooting) throw Error('请等待面板恢复连接后重试');
+  if (joinTarget && performance.now() < joinUntil) return toast('正在切换网络，请稍候', 'info');
+  await api('connect', {ssid:name});
+  joinTarget = name;
+  joinStarted = performance.now();
+  joinUntil = joinStarted + 20000;
+  updateWifiStatus();
+  toast('正在连接 ' + name + '，如网页断开，请按 OLED 网络页的新 IP 访问', 'info');
+}
 function knownRouters() {
   return net.routers || (net.sta_ssid ? [{ name: net.sta_ssid, locked: !!net.sta_pass_set }] : []);
 }
@@ -1821,8 +2047,8 @@ function pickRouter(name) {
   (name ? f.sta_pass : f.sta_ssid).focus();
 }
 async function forgetRouter(name) {
-  if (!(await dialog('移除 Wi-Fi？', '将删除「' + name + '」及密码。当前连接会保留到面板重启。', '移除', true, 'danger'))) return;
-  await post('settings', { forget_ssid: name }, '已移除，重启面板后生效');
+  if (!(await dialog('移除 Wi-Fi？', '将删除「' + name + '」及密码。当前连接不会立即断开。', '移除', true, 'danger'))) return;
+  await post('settings', { forget_ssid: name }, '已从保存列表移除');
   net = await api('settings');
   if ($('network').elements.sta_ssid.value === name) pickRouter('');
   renderRouters();
@@ -1837,7 +2063,10 @@ function renderRouters() {
     const title = document.createElement('b'), info = document.createElement('small');
     const found = nearby.find(n => n.name === ap.name);
     title.textContent = ap.name;
-    info.textContent = [ap.name === d.connected_ssid ? '已连接' : '', ap.locked ? '已加密' : '开放',
+    const active = online && d.sta_connected && d.sta_ip && ap.name === d.connected_ssid;
+    const pending = online && ap.name === (joinTarget || d.connecting_ssid);
+    if (active && !pending) info.className = 'activeRouter';
+    info.textContent = [pending ? '连接中' : active ? '已连接' : '', ap.locked ? '已加密' : '开放',
       found ? found.signal + ' dBm' : ''].filter(Boolean).join(' · ');
     label.type = 'button';
     label.append(title, info);
@@ -1847,7 +2076,20 @@ function renderRouters() {
     remove.setAttribute('aria-label', '移除 ' + ap.name);
     remove.innerHTML = svg('trash');
     remove.onclick = () => forgetRouter(ap.name).catch(error);
-    row.append(label, remove);
+    const connect = document.createElement('button');
+    connect.type = 'button';
+    connect.className = 'joinRouter';
+    connect.textContent = pending ? '连接中' : active ? '重新连接' : '连接';
+    connect.setAttribute('aria-label', connect.textContent + ' ' + ap.name);
+    connect.onclick = () => connectRouter(ap.name).catch(error);
+    row.append(label, connect, remove);
+    const last = d.wifi_errors?.find(e => e.name === ap.name);
+    if (last && !active) {
+      const warning = document.createElement('small');
+      warning.className = 'wifiReason';
+      warning.textContent = '上次失败 · ' + last.message + ' (' + last.code + ')';
+      row.append(warning);
+    }
     list.append(row);
   }
   if (saved.length < (net.router_limit || 5)) {
@@ -1867,13 +2109,15 @@ function fillNetwork() {
   renderRouters();
   renderNetworkName();
 }
-submit('network', async () => {
+submit('network', async (btn) => {
+  const connectNow = btn.id === 'joinNow';
   const obj = values('network');
   obj.ap_enabled = !!(obj.boot_network & 1);
   obj.wifi_enabled = !!(obj.boot_network & 2);
   obj.keep_ap = obj.boot_network === 7;
   delete obj.boot_network;
   const known = knownRouters(), ap = known.find(n => n.name === obj.sta_ssid);
+  if (connectNow && (!obj.sta_ssid || !obj.wifi_enabled)) throw Error('请选择 Wi-Fi 并启用路由器连接');
   if (obj.sta_pass && (new TextEncoder().encode(obj.sta_pass).length < 8 || new TextEncoder().encode(obj.sta_pass).length > 63))
     throw Error('加密网络的密码应为 8–63 字节');
   if (!obj.sta_ssid && obj.sta_pass) throw Error('请先选择或输入路由器名称');
@@ -1900,9 +2144,10 @@ submit('network', async () => {
       return;
     if (!obj.wifi_enabled) obj.confirm_offline = true;
   }
-  await post('settings', obj, '已保存，联网方式和发射上限重启生效');
+  await post('settings', obj, connectNow ? '' : '已保存设置，当前连接保持不变');
   $('network').reset();
   await reloadNetworkSettings();
+  if (connectNow) await connectRouter(obj.sta_ssid);
 });
 async function reloadNetworkSettings() {
   net = await api('settings');
@@ -1970,12 +2215,17 @@ async function exportJournal(scope) {
   try {
     const data = await api('events');
     const kinds = scope === 'all' ? ['errors', 'actions'] : [scope];
-    const rows = [['类别', '北京时间', '代码', '事件', '任务编号', '详情', '触发值', '单位', '持续时间', '风扇目标']];
+    const rows = [['类别', '北京时间', '代码', '事件', '任务编号', '详情', '触发值', '单位', '持续时间', '风扇目标',
+      ...sampleFields.map(([,label,unit]) => label + '(' + unit + ')'), '额定功率(W)', '触发前2秒输出峰值(W)', '峰值超额(W)',
+      '峰值距触发(ms)', '读数距触发(ms)', '状态字', '输出电压估算', 'PMBus']];
     for (const kind of kinds) {
       for (const e of data[kind]) {
         rows.push([kind === 'errors' ? '故障与告警' : '自动化与恢复', eventTime(e), e.code, e.title,
           e.task, e.detail, e.value, eventUnit(e), e.duration ? durationLabel(e) : '',
-          e.fan == null ? '' : e.fan ? e.fan + '%' : '自动调速']);
+          e.fan == null ? '' : e.fan ? e.fan + '%' : '自动调速', ...sampleFields.map(([k]) => e.sample?.[k]),
+          e.sample?.rating, e.sample?.peak, e.sample?.rating > 0 && Number.isFinite(e.sample.peak) ? Math.max(0,e.sample.peak-e.sample.rating).toFixed(1) : '',
+          e.sample?.peak_ms, e.sample?.age_ms, Number.isFinite(e.sample?.status) ? hex(e.sample.status,4) : '',
+          e.sample?.online ? (e.sample.estimated ? '是' : '否') : '', e.sample ? (e.sample.online ? '在线' : '离线') : '']);
       }
     }
     if (rows.length === 1) return toast('暂无可导出的日志', 'info');
@@ -2757,11 +3007,15 @@ function renderNetworkName() {
   show('forgetSta', !!saved?.locked);
   const next = fields.ap_ssid.value;
   const mode = +fields.boot_network.value;
+  const canJoin = !!fields.sta_ssid.value && !!(mode & 2);
+  show('joinNow', canJoin);
+  $('saveNetwork').classList.toggle('primary', !canJoin);
+  put('saveNetwork', fields.sta_ssid.value ? '仅保存' : '保存网络与待机');
   const hints = [
     '离线运行，网页、OTA 和联网定时停用。',
     '开机仅开热点，访问 192.168.4.1。不会连接路由器，联网定时停用。',
     '开机自动连接路由器，关闭常驻热点。连接成功后在 OLED 网络页查看 IP。',
-    '未联网时开启设备热点，取得路由器 IP 后关闭热点，断线自动重开。请设置热点密码。',
+    '开机先扫描并连接已保存的 Wi-Fi。没有配置、连接失败或断线时开启热点，联网后自动关闭。Loading 时单击 BOOT 可临时只开热点。',
   ];
   const rescue = mode & 1 ? '' : '看到 Loading 后短按 BOOT 可临时开启热点，沿用原热点密码。';
   put(
@@ -2772,7 +3026,7 @@ function renderNetworkName() {
   );
   put(
     'namePreview',
-    (mode & 1 ? '开机热点 ' : '临时热点 ') +
+    (mode === 3 ? '备用热点 ' : mode & 1 ? '开机热点 ' : '临时热点 ') +
       next +
       ' · ' +
       new TextEncoder().encode(next).length +
@@ -2812,7 +3066,7 @@ action('scan', async () => {
     $('ssidList').replaceChildren(
       new Option('选择附近 Wi-Fi', ''),
       ...res.networks.map(
-        (n) => new Option(`${n.name} · ${n.signal} dBm · ${n.locked ? '加密' : '开放'}`, n.name),
+        (n) => new Option(`${n.name}${d.sta_connected && d.connected_ssid === n.name ? ' · 已连接' : ''} · ${n.signal} dBm · ${n.locked ? '加密' : '开放'}`, n.name),
       ),
     );
     $('ssidList').syncChoice();

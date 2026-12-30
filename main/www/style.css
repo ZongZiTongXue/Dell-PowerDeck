@@ -579,12 +579,25 @@ em {
   min-height: 30px;
   font-size: 12px;
 }
-#trend {
-  width: 100%;
-  height: 174px;
-  display: block;
-  margin: 10px 0;
+.plot { position: relative; margin: 10px 0; }
+#trend { width: 100%; height: 174px; display: block; cursor: crosshair; touch-action: pan-y; }
+#trendFocus { pointer-events: none; position: absolute; inset: 0; }
+#trendGuide { position: absolute; top: 12px; bottom: 23px; border-left: 1px dashed var(--muted); }
+#trendIn, #trendOut {
+  position: absolute; transform: translate(-50%, -50%); width: 10px; height: 10px;
+  border: 2px solid var(--paper); border-radius: 50%; background: #4577f9;
 }
+#trendOut { background: #0bb495; }
+#trendTip {
+  position: absolute; display: grid; grid-template-columns: auto 1fr; gap: 3px 14px;
+  padding: 9px 12px; border-radius: 12px; background: var(--paper); color: var(--ink);
+  border: 1px solid var(--edge); box-shadow: 0 4px 16px #14274622;
+  font-size: 12px; white-space: nowrap;
+}
+#trendTip time { grid-column: span 2; font-weight: 600; border-bottom: 1px solid var(--edge); padding-bottom: 4px; }
+#trendTip b { text-align: right; }
+#trendTip span { color: var(--blue); }
+#trendTip span:last-of-type { color: var(--green); }
 .notes {
   font-size: 12px;
 }
@@ -800,6 +813,12 @@ th:last-child {
 #reboot {
   margin-top: 16px;
 }
+#alarm:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+#alarm .alert { width:100%; height:auto; min-height:46px; padding:10px 14px; gap:9px; line-height:1.5; }
+#alarm .alert.critical { background:#fff0f1; color:#9a1b32; border-color:#fac2cb; }
+#alarm svg { width:18px; height:18px; flex-shrink:0; }
+#alarm svg:last-child { margin-left:auto; }
+#faultDetail { white-space:pre-line; line-height:1.9; }
 .alert {
   background: #fff1dc;
   color: #894405;
@@ -818,7 +837,7 @@ th:last-child {
     opacity: 0.38;
   }
 }
-#alarm.faultBlink,
+#alarm .alert > svg:first-child,
 dialog[data-tone='fault'] h2 {
   animation: faultBlink 900ms steps(2, end) infinite;
 }
@@ -830,7 +849,7 @@ dialog[data-tone='fault'] h2 {
   color: var(--accent);
 }
 @media (prefers-reduced-motion: reduce) {
-  #alarm.faultBlink,
+  #alarm .alert > svg:first-child,
   dialog[data-tone='fault'] h2 {
     animation: none;
   }
@@ -2243,7 +2262,23 @@ label {
 .eventRow { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 12px; align-items: center; border-top: 1px solid var(--edge); padding: 14px 4px; }
 .eventRow strong { color: var(--ink); }
 .eventRow code { padding: 4px 7px; border-radius: 6px; background: var(--pale); color: var(--blue); }
-.eventRow.errors code { color: var(--red); background: color-mix(in srgb, var(--red) 9%, transparent); }
+#journalRows:has(.faultEntry[open]) { max-height:min(68vh, 620px); }
+.dark #alarm .alert { background:#392b1d; border-color:#785630; color:#ffd89b; }
+.dark #alarm .alert.critical { background:#40232b; border-color:#81404b; color:#ffabb6; }
+.faultEntry summary { list-style:none; cursor:pointer; position:relative; padding-right:27px; }
+.faultEntry summary::-webkit-details-marker { display:none; }
+.faultEntry summary::after { content:''; width:7px; height:7px; border:solid currentColor; border-width:0 2px 2px 0; position:absolute; right:9px; top:21px; transform:rotate(45deg); transition:transform .18s; }
+.faultEntry[open] summary::after { transform:rotate(225deg); }
+.faultEntry summary:hover strong, .faultEntry[open] summary strong { color:var(--blue); }
+.samplePanel { padding:14px; background:var(--pale); border-radius:12px; margin-bottom:14px; font-size:13px; line-height:1.65; }
+.samplePanel p { font-size:12px; margin:8px 0 0; }
+.peakRow { color:var(--ink); margin-bottom:12px; }
+.peakRow strong { font-size:18px; color:var(--red); }
+.sampleGrid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); row-gap:10px; column-gap:6px; }
+.sampleGrid b { display:block; font-size:15px; font-variant-numeric:tabular-nums; color:var(--ink); }
+@media(max-width:1050px) { .sampleGrid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:520px) { .sampleGrid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.eventRow.errors code { font-weight:800; color: var(--red); background: color-mix(in srgb, var(--red) 9%, transparent); }
 .eventRow time { font-variant-numeric: tabular-nums; font-size: 13px; }
 .eventRow small { grid-column: 2 / -1; line-height: 1.6; font-size: 13px; }
 @media (max-width: 580px) {
@@ -2259,7 +2294,8 @@ label {
   align-items: center;
   gap: 24px;
 }
-#idleFields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
+#idleFields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 560px) { #idleFields { grid-template-columns: 1fr; } }
 .idlePreview {
   display: grid;
   gap: 10px;
@@ -2289,10 +2325,17 @@ label {
 }
 .routerTitle { margin: 16px 0 8px; }
 #routers { display: grid; gap: 6px; }
+#wifiStatus {
+  display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 12px;
+  margin: 12px 0 6px; color: var(--blue); background: var(--pale); overflow-wrap: anywhere;
+}
+#wifiStatus::before { content:''; width: 8px; height: 8px; border-radius: 50%; flex: none; background: currentColor; }
+#wifiStatus[data-state=ok] { background: var(--mint); color: var(--green); }
+#wifiStatus[data-state=off] { background: var(--bg); color: var(--muted); }
 #routers > div {
   background: var(--bg);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   padding: 4px;
   border-radius: 12px;
@@ -2300,7 +2343,12 @@ label {
 #routers > div button { background: transparent; border: 0; padding: 7px 10px; }
 #routers > div button:first-child { display: grid; text-align: left; justify-content: start; }
 #routers b { overflow-wrap: anywhere; white-space: pre-wrap; }
-#routers > div button:last-child { color: var(--red); }
+#routers .activeRouter { color: var(--green); }
+#routers .joinRouter { color: var(--blue); font-size: 13px; }
+#routers .wifiReason { grid-column: 1 / -1; padding: 0 10px 7px; color: var(--red); overflow-wrap: anywhere; }
+#network .networkActions { flex-wrap: wrap; }
+#netInfo { overflow-wrap: anywhere; }
+#routers > div button:last-of-type { color: var(--red); }
 #routers > button { border-style: dashed; color: var(--blue); }
 @media (max-width: 760px) {
   .idleLayout { grid-template-columns: minmax(0, 1fr); gap: 8px; }

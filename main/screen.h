@@ -21,7 +21,8 @@ typedef struct {
     const char *recovery_wait; // static interlock message
     uint32_t idle_ms, output_seconds, saver_seed;
     shutdown_t shutdown;
-    uint32_t elapsed, alarm;
+    uint32_t elapsed, alarm, now_ms;
+    alarm_cursor_t alerts;
     char sta_ip[16], ap_ip[16], ssid[33]; // Name of the interface shown on the network page
     bool sta_enabled, network_started, wifi_notice;
     event_t event;
@@ -29,6 +30,10 @@ typedef struct {
 
 enum { CAT_FRAMES = 30, CAT_DELAY_MS = 30 };
 static inline bool cat_saver(uint8_t mode) { return mode >= SAVER_DRIFT && mode <= SAVER_ROAM; }
+static inline uint32_t screen_idle_delay(const screen_t *s)
+{
+    return (s->state == PSU_STATE_ON ? s->cfg.saver_on_s : s->cfg.saver_s) * 1000u;
+}
 uint8_t screen_idle_mode(const screen_t *s, bool input);
 void screen_duration(char out[24], uint32_t seconds);
 uint8_t screen_step(const screen_t *s, int dir);

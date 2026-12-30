@@ -144,7 +144,7 @@ with sync_playwright() as pw:
     page.locator('nav [data-go=display]').click();page.wait_for_function('document.querySelector("#mirrorNote").innerText.includes("实时")')
     page.locator('#nextPreview').click();page.locator('#styles label').nth(2).click()
     page.wait_for_function('cfg.style===2');assert config['style']==2 and config['page']==7 and config['start_page']==0
-    page.locator('nav [data-go=settings]').click();page.locator('#network button:not([type=button])').click();page.wait_for_function('!document.querySelector("#network button").disabled');assert not any('sta_pass' in data or 'ap_pass' in data for name,data in calls if name=='settings')
+    page.locator('nav [data-go=settings]').click();page.locator('#saveNetwork').click();page.wait_for_function('!document.querySelector("#network button").disabled');assert not any('sta_pass' in data or 'ap_pass' in data for name,data in calls if name=='settings')
     state.update(rating=None,load=None,max_pout=495,rating_source='conflict')
     page.wait_for_function("d.rating_source==='conflict'")
     assert '不符' in page.locator('#rating').text_content() and '铭牌' in page.locator('#ratingNow').text_content()

@@ -44,7 +44,8 @@
 #define BOARD_I2C_PORT I2C_NUM_0
 
 #define PMBUS_I2C_HZ (100 * 1000) /* PMBus / SMBus standard mode  */
-#define OLED_I2C_HZ (400 * 1000)  /* per-device clock on same bus */
+#define OLED_I2C_HZ PMBUS_I2C_HZ  /* Default for the shared bus. */
+#define OLED_FAST_HZ 400000
 
 #define OLED_ADDR_0 0x3C
 #define OLED_ADDR_1 0x3D

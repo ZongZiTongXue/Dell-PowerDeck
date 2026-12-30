@@ -2,6 +2,10 @@
 #include "driver/i2c_master.h"
 #include "telemetry.h"
 
+typedef struct {
+    uint32_t offline_polls, resets, lock_timeouts, max_poll_ms;
+} pmbus_diag_t;
+pmbus_diag_t pmbus_diagnostics(void);
 void pmbus_prepare(i2c_master_bus_handle_t bus);
 esp_err_t pmbus_start(void);
 void pmbus_snapshot(pmbus_data_t *out);

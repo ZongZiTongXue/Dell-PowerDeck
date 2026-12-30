@@ -96,9 +96,9 @@ static void i2c_bus_bringup(void)
     if (err != ESP_OK) ESP_LOGE(TAG, "I2C unavailable: %s", esp_err_to_name(err));
 }
 
-static const char *reset_reason_str(esp_reset_reason_t r)
+const char *system_reset_reason(void)
 {
-    switch (r) {
+    switch (esp_reset_reason()) {
     case ESP_RST_POWERON:
         return "POWERON";
     case ESP_RST_EXT:
@@ -178,7 +178,8 @@ static bool run_startup(deck_settings_t cfg, bool *temporary_ap)
         if (fault) {
             s.state = PSU_STATE_FAULT;
             s.alarm = 0x10000u | fault;
-            events_alarm(s.alarm, &s.pm, psu_ctrl_alert());
+            events_alarm(s.alarm, &s.pm, psu_ctrl_alert(), now, &s.alerts);
+            s.now_ms = now;
             s.elapsed = now - boot.start;
             if (!s.popup || phase == BOOT_DONE || now - frame >= 60) {
                 s.popup = true;
@@ -224,7 +225,7 @@ void app_main(void)
     ESP_LOGI(TAG, "==================================================");
     ESP_LOGI(TAG, " Dell PowerDeck  fw %s", FW_VERSION);
     ESP_LOGI(TAG, " ESP-IDF %s   target %s", IDF_VER, CONFIG_IDF_TARGET);
-    ESP_LOGI(TAG, " reset reason: %s", reset_reason_str(esp_reset_reason()));
+    ESP_LOGI(TAG, " reset reason: %s", system_reset_reason());
     ESP_LOGI(TAG, "==================================================");
 
     setenv("TZ", "CST-8", 1);
@@ -425,9 +426,11 @@ static void run_controller(deck_settings_t cfg)
         psu_output_limit(cfg.max_minutes);
         maintenance_t maintenance = psu_maintenance();
         bool maintenance_changed = maintenance != s.maintenance;
-        if (s.state != psu_ctrl_state() || maintenance_changed || cfg.saver_s != s.cfg.saver_s ||
-            cfg.saver_mode != s.cfg.saver_mode)
-            activity = now;
+        // A remote saver edit does not count as physical activity. Re-evaluate the
+        // current idle interval immediately, even if the display was powered down.
+        bool idle_changed = cfg.saver_s != s.cfg.saver_s || cfg.saver_on_s != s.cfg.saver_on_s ||
+                            cfg.saver_mode != s.cfg.saver_mode;
+        if (s.state != psu_ctrl_state() || maintenance_changed) activity = now;
         s.state = psu_ctrl_state();
         s.maintenance = maintenance;
         if (cfg.start_page != s.cfg.start_page || cfg.style != s.cfg.style) {
@@ -442,14 +445,15 @@ static void run_controller(deck_settings_t cfg)
             select_page(&s, jump, now, &since);
             activity = now;
         }
-        uint32_t alarm = alarm_code(&s.pm, psu_ctrl_fault(), psu_ctrl_alert());
-        events_alarm(alarm, &s.pm, psu_ctrl_alert());
+        bool alert = psu_ctrl_alert();
+        uint32_t alarm = alarm_code(&s.pm, psu_ctrl_fault(), alert);
+        bool added = events_alarm(alarm, &s.pm, alert, now, &s.alerts);
         if (event_sticky(&s.event) && (s.state == PSU_STATE_ON || s.state == PSU_STATE_STARTING))
             s.event.kind = EV_NONE;
         if (s.event.kind && !event_sticky(&s.event) && now - event_start >= 4000) s.event.kind = EV_NONE;
         bool standby = cfg.standby_eco && s.state == PSU_STATE_OFF && !alarm && !s.maintenance;
         update_cpu_policy(standby);
-        bool alarm_changed = s.alarm != alarm;
+        bool alarm_changed = s.alarm != alarm || added;
         if (alarm_changed) {
             // A pending tap from the normal page must not acknowledge a new fault.
             s_button.clicks = 0;
@@ -528,10 +532,11 @@ static void run_controller(deck_settings_t cfg)
             }
         }
         // Slow down rendering only after inactivity. Button feedback and alerts stay responsive.
-        uint32_t frame_ms = cat_saver(s.saver) ? 100 : standby && now - activity > 5000 && !s_button.down && !ev && jump < 0
+        uint32_t frame_ms = (cat_saver(s.saver) || s.saver == SAVER_FACE) ? 100 : standby && now - activity > 5000 && !s_button.down && !ev && jump < 0
                                 ? (s.saver ? 500 : 200) : 100;
-        if (alarm_changed || maintenance_changed || wake || now - last_frame >= frame_ms) {
+        if (idle_changed || alarm_changed || maintenance_changed || wake || now - last_frame >= frame_ms) {
             last_frame = now;
+            s.now_ms = now;
             s.sys = system_info_get();
             strlcpy(s.uuid, wifi_mgr_id(), sizeof s.uuid);
             s.output_seconds = psu_output_seconds();
@@ -570,7 +575,7 @@ static void run_controller(deck_settings_t cfg)
             if (!s.saver && mode) s.saver_seed = now ^ (uint32_t)esp_timer_get_time();
             s.saver = mode;
             if (s.saver) {
-                s.idle_ms -= cfg.saver_s * 1000u;
+                s.idle_ms -= screen_idle_delay(&s);
                 level = s.saver == SAVER_BLANK ? 0 : 1;
             }
             if (s.popup && s.alarm == (0x10000u | PSU_FAULT_AC_LOST) && !s.ac_ok) level = 8;

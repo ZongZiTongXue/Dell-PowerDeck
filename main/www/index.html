@@ -56,7 +56,7 @@
             ><button class="primary" id="power" disabled><i data-icon="power"></i><span>连接中</span></button>
           </div>
         </div>
-        <button hidden id="alarm" class="alert" aria-live="assertive"></button>
+        <div hidden id="alarm" aria-live="assertive" aria-label="当前告警"></div>
         <section id="overview">
           <div class="overviewGrid">
             <article class="hero">
@@ -247,7 +247,17 @@
                   </select>
                 </div>
               </div>
-              <canvas id="trend" aria-label="输入输出功率历史曲线"></canvas>
+              <div class="plot">
+                <canvas id="trend" aria-label="输入输出功率历史曲线，悬停或轻触查看采样值"></canvas>
+                <div id="trendFocus" hidden>
+                  <i id="trendGuide"></i><i id="trendIn"></i><i id="trendOut"></i>
+                  <div id="trendTip" role="tooltip">
+                    <time></time>
+                    <span>输入</span><b></b>
+                    <span>输出</span><b></b>
+                  </div>
+                </div>
+              </div>
               <div class="row spread notes">
                 <span>输出峰值 <b data-value="peak">—</b> W</span
                 ><span>累计输出 <b id="energyValue">—</b> <b id="energyUnit">Wh</b></span
@@ -388,9 +398,17 @@
                 <div class="fields" id="visuals"></div>
                 <p>空闲调暗会把亮度降至 1%。常亮模式保留仪表，关闭调暗可保持原亮度。</p>
                 <details class="moreSettings">
-                  <summary>屏幕规格</summary>
+                  <summary>高级设置 · 屏幕规格与通信</summary>
                   <div id="panelColor" class="fields"></div>
-                  <p>按实物选择配色，适用于网页镜像、风格卡片和屏保预览。面板发光颜色由硬件决定。</p>
+                  <p>配色仅影响网页预览。实屏颜色由硬件决定。</p>
+                  <div id="panelClock" class="fields"></div>
+                  <p>建议保留 100 kHz。400 kHz 可缩短写屏时间，但屏幕与电源共用总线，若通信不稳请改回 100 kHz。</p>
+                  <small id="clockActual" role="status"></small>
+                </details>
+                <details class="moreSettings">
+                  <summary>网页数据刷新</summary>
+                  <div id="webRefresh" class="fields"></div>
+                  <p>间隔决定网页多久读取一次数据。滚动会平滑过渡到新读数，直接更新会立即显示新值。两项都不改变设备采样和保护逻辑。</p>
                 </details>
               </article>
               <article class="panel">
@@ -407,8 +425,8 @@
               <div class="idleLayout">
                 <div>
                   <div class="fields" id="idleFields"></div>
-                  <p>待机和输出共用无操作时长。熄屏不影响输出，单击 BOOT 唤醒，告警自动亮屏。</p>
-                  <p>半屏漫游可移动到整个屏幕。颜文字每 5 秒换一张。轮换模式下，半屏月薪喵和颜文字各显示 5 秒。流水 zzZ 可单独选择。</p>
+                  <p>待机与输出分别计时。屏保中更换样式立即生效，单击 BOOT 唤醒，告警自动亮屏。</p>
+                  <p>小猫和颜文字碰到屏幕边缘时反弹并交替登场。单独选择颜文字时，每次碰边换一张表情。</p>
                 </div>
                 <div class="idlePreview">
                   <div class="row spread">
@@ -498,6 +516,7 @@
                 <option value="E003">AC 输入异常</option>
                 <option value="P408">疑似输出短路</option>
                 <option value="P401">输出过流</option>
+                <option value="multi">多项告警</option>
                 <option value="P201">电源过温</option>
                 <option value="E999">未知错误</option>
                 <option value="">恢复正常</option>
@@ -549,7 +568,7 @@
               <button id="errTab" aria-pressed="true">故障与告警</button>
               <button id="actTab" aria-pressed="false">自动化与恢复</button>
             </div></div>
-            <p>每类保留最近 50 条 · 北京时间 · 未校时时仅记录事件</p>
+            <p>点击故障记录查看详情 · 每类保留最近 50 条 · 北京时间</p>
             <div class="row journalTools">
               <button id="exportLog"><i data-icon="download"></i>导出当前 CSV</button>
               <button id="exportAll"><i data-icon="download"></i>导出全部 CSV</button>
@@ -604,23 +623,27 @@
                 <span>发射上限<b id="txLimit">—</b></span>
                 <span>路由器信号<b id="staSignal">—</b></span>
               </div>
+              <div id="wifiStatus" role="status"></div>
               <p id="netInfo"></p>
               <label id="networkList" hidden>附近的网络<select id="ssidList"></select></label>
               <div class="row spread routerTitle"><b>已保存的 Wi-Fi</b><small id="routerCount"></small></div>
               <div id="routers"></div>
-              <p>开机和断线时优先连接信号最强的已保存网络，失败则尝试下一个。连接稳定时不主动切换。</p>
+              <p>点击名称修改密码。开机和断线时优先连接信号强的网络，手动连接时优先尝试所选网络。</p>
               <form id="network">
                 <div class="fields" id="wifi"></div>
                 <p id="modeHint" class="modeHint"></p>
                 <div class="row spread wrap"><p id="namePreview"></p><button type="button" id="resetSSID">恢复默认热点名</button></div>
                 <p>默认名称为电源型号和 MAC 后四位。修改热点名不会改变 UUID。保存并重启后生效。</p>
                 <p>
-                  扫描或手动输入名称后保存即可添加。已有 Wi-Fi 留空密码不变，新网络留空表示开放。网络和发射上限在重启面板后生效。
+                  已保存的 Wi-Fi 留空密码不变，新网络留空表示开放。立即连接不会重启或关闭输出，网页可能短暂断开。开机方式、热点配置和发射上限重启生效。
                 </p>
                 <div class="row end networkActions">
                   <button type="button" id="forgetSta" hidden>清空所选密码</button>
                   <button type="button" id="openAp" class="danger">设为开放热点</button>
-                  <button class="primary">保存网络与待机</button>
+                </div>
+                <div class="row end wrap">
+                  <button id="saveNetwork">仅保存</button>
+                  <button id="joinNow" class="primary" hidden>保存并连接</button>
                 </div>
               </form>
             </article>

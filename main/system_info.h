@@ -8,6 +8,7 @@ typedef struct {
     const char *chip, *version, *date, *time, *idf;
 } system_info_t;
 
+const char *system_reset_reason(void);
 void system_info_init(void);
 void system_info_tick(uint32_t now);
 system_info_t system_info_get(void);

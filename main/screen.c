@@ -1,4 +1,5 @@
 #include "screen.h"
+#include "trend.h"
 #include "salary_cat.h"
 #include <stdio.h>
 #include <string.h>
@@ -333,7 +334,8 @@ static void pixel_pair(u8g2_t *g, const screen_t *s, int row, const char *value)
         return;
     }
     for (const char *p = value; *p; p++) if ((unsigned char)*p >= 128) { u8g2_SetFont(g, BODY); break; }
-    line_band(g, s, 44, 84, y + 12, *value ? value : "--", 0, y, y + 16);
+    int start = (s->page == PAGE_ID || s->page == PAGE_NET) ? 39 : 44;
+    line_band(g, s, start, 128 - start, y + 12, *value ? value : "--", 0, y, y + 16);
 }
 
 static void pixel(u8g2_t *g, const screen_t *s)
@@ -383,71 +385,107 @@ static void matrix(u8g2_t *g, const screen_t *s)
     line_band(g, s, 76, 47, 62, b, 2, 53, 64);
 }
 
+// One minute, shared with the web graph. Only the OLED task renders frames.
 static void flow(u8g2_t *g, const screen_t *s)
 {
-    header(g, s, "功率");
-    const pmbus_data_t *d = &s->pm;
-    float base = fmaxf(d->val[PIN_W], d->val[POUT]);
+    static trend_point_t points[68]; // trend_add accepts at most one sample per 900 ms
+    size_t count = trend_copy(points, 68, s->now_ms, 60000);
     char b[32];
-    for (int i = 0; i < 2; i++) {
-        const float p = d->val[i ? POUT : PIN_W];
-        int y = 18 + 16 * i;
-        u8g2_SetFont(g, TINY);
-        u8g2_DrawStr(g, 0, y + 9, i ? "OUT" : "IN");
-        u8g2_DrawRFrame(g, 21, y, 55, 11, 2);
-        if (base > 0 && p > 0) {
-            int width = (int)roundf(51 * p / base);
-            if (width > 0) u8g2_DrawBox(g, 23, y + 2, width, 7);
-        }
-        number(b, p, 1, "W");
-        u8g2_SetFont(g, BODY);
-        line(g, s, 78, 50, y + 10, b, 2);
+    u8g2_SetFont(g, TINY);
+    float power = s->pm.val[POUT];
+    number(b, power, power >= 1000 ? 0 : 1, "W");
+    line(g, s, 0, 40, 11, b, 1);
+    u8g2_DrawVLine(g, 41, 3, 9);
+    voltage(b, &s->pm, "V");
+    line(g, s, 43, 42, 11, b, 1);
+    u8g2_DrawVLine(g, 86, 3, 9);
+    number(b, s->pm.val[IOUT], s->pm.val[IOUT] >= 100 ? 1 : 2, "A");
+    line(g, s, 88, 40, 11, b, 1);
+
+    // Round up to a stable, legible scale. Input spikes must not flatten the output trace.
+    float peak = 1;
+    for (size_t i = 0; i < count; ++i)
+        if (isfinite(points[i].pout)) peak = fmaxf(peak, points[i].pout);
+    float step = 1;
+    while (peak > 20 * step) step *= 10;
+    if (peak > 10 * step) step *= 2;
+    float top = ceilf(peak / step) * step;
+    number(b, top, 0, "W");
+    int left = top >= 10000 ? 41 : top >= 1000 ? 35 : 29;
+    const int right = 126, base = 51;
+    line(g, s, 0, left - 5, 24, b, 2);
+    number(b, top / 2, fmodf(top, 2) == 0 ? 0 : 1, "");
+    line(g, s, 0, left - 5, 38, b, 2);
+    line(g, s, 0, left - 5, base, "0", 2);
+    u8g2_DrawVLine(g, left, 19, base - 18);
+    for (int y = 19; y < base; y += 16) u8g2_DrawHLine(g, left - 2, y, 3);
+    u8g2_DrawHLine(g, left, base, right - left + 1);
+    for (int i = 0; i <= 4; ++i)
+        u8g2_DrawVLine(g, left + i * (right - left) / 4, base, 3);
+    u8g2_DrawStr(g, left - 9, 63, "-60s");
+    u8g2_DrawStr(g, (left + right) / 2 - 12, 63, "-30s");
+    u8g2_DrawStr(g, 116, 63, "0s");
+
+    // Leave two pixels between zero watts and the axis, and break at gaps.
+    int px = -1, py = 0;
+    for (size_t i = 0; i < count; ++i) {
+        float p = points[i].pout;
+        if (!isfinite(p) || p < 0) { px = -1; continue; }
+        int32_t age = (int32_t)(s->now_ms - points[i].stamp_ms);
+        int x = right - (age > 0 ? age * (right - left - 3) / 60000 : 0);
+        int y = 48 - (int)roundf(29 * p / top);
+        if (px < 0 || points[i].stamp_ms - points[i - 1].stamp_ms > 3500)
+            u8g2_DrawPixel(g, x, y);
+        else u8g2_DrawLine(g, px, py, x, y);
+        px = x;
+        py = y;
     }
-    voltage(b, d, "V");
-    line(g, s, 0, 60, 61, b, 1);
-    u8g2_DrawVLine(g, 63, 50, 12);
-    number(b, d->efficiency, 1, "%");
-    line(g, s, 66, 62, 61, b, 1);
+    if (px >= 0) u8g2_DrawBox(g, px - 1, py - 1, 3, 3);
 }
 
 static void pair(u8g2_t *g, const screen_t *s, int row, const char *label, const char *value)
 {
-    int y = 29 + row * 16, x = 1, sep = 43, right = 127;
+    int shift = (s->page == PAGE_ID || s->page == PAGE_NET || s->page == PAGE_THERMAL ||
+                 s->page == PAGE_ENERGY) ? 5 : 0;
+    int y = 29 + row * 16, x = 1, sep = 43 - shift, right = 127;
     u8g2_SetFont(g, BODY);
     switch (s->cfg.style) {
     case STYLE_WINDOW:
         y = 29 + 14 * row;
         x = 4;
         right = 121;
-        sep = 46;
-        if (!row) u8g2_DrawVLine(g, 43, 20, 38);
+        sep = 46 - shift;
+        if (!row) u8g2_DrawVLine(g, 43 - shift, 20, 38);
         break;
     case STYLE_PIXEL:
         pixel_pair(g, s, row, value);
         return;
     case STYLE_METER:
-        // Leave a blank pixel on either side of each separator.
+        // Keep the three data rows open, with whitespace between them.
         break;
     case STYLE_MATRIX:
-        u8g2_DrawBox(g, 0, y - 12, 40, 15);
+        u8g2_DrawBox(g, 0, y - 12, 40 - shift, 15);
         u8g2_SetDrawColor(g, 0);
         break;
     case STYLE_FLOW:
-        u8g2_DrawRFrame(g, 0, y - 12, 41, 15, 3);
+        u8g2_DrawRFrame(g, 0, y - 12, 41 - shift, 15, 3);
         x = 3;
         break;
     default:
-        if (!row) u8g2_DrawVLine(g, 40, 18, 44);
+        if (!row) u8g2_DrawVLine(g, 40 - shift, 18, 44);
     }
     // In a 14/16-pixel row, a 15-pixel font can obscure the adjacent frame or divider.
     // Use the same 12-pixel baseline for Latin, Chinese and mixed status strings.
     int align = s->cfg.style == STYLE_MATRIX || s->cfg.style == STYLE_FLOW ? 1 : 0;
-    line_band(g, s, x, 37, y, label, align, y - 11, y + 2);
+    if (shift && u8g2_GetUTF8Width(g, label) > 37 - shift) u8g2_SetFont(g, TINY);
+    line_band(g, s, x, 37 - shift, y, label, align, y - 11, y + 2);
+    u8g2_SetFont(g, BODY);
     u8g2_SetDrawColor(g, 1);
-    if ((s->page == PAGE_SESSION || s->page == PAGE_SYSTEM) && u8g2_GetUTF8Width(g, value) > right - sep)
+    if ((s->page == PAGE_SESSION || s->page == PAGE_SYSTEM ||
+         ((s->page == PAGE_NET || s->page == PAGE_ID) && strspn(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-: ") == strlen(value))) &&
+        u8g2_GetUTF8Width(g, value) > right - sep)
         u8g2_SetFont(g, TINY);
     line_band(g, s, sep, right - sep, y, value[0] ? value : "--", 2, y - 11, y + 2);
-    if (row && s->cfg.style == STYLE_METER) u8g2_DrawHLine(g, 0, y - 13, 128);
 }
 
 void screen_duration(char out[24], uint32_t seconds)
@@ -587,11 +625,14 @@ static void details(u8g2_t *g, const screen_t *s)
 static void dialog(u8g2_t *g, const screen_t *s)
 {
     bool fault = s->state == PSU_STATE_FAULT;
-    alarm_info_t info = alarm_info(s->alarm);
-    bool visible = ((s->elapsed / 450u) & 1u) == 0;
-    if (visible) {
-        u8g2_DrawRBox(g, 0, 0, 128, 15, 2);
-        u8g2_SetDrawColor(g, 0);
+    const alarm_cursor_t *a = &s->alerts;
+    bool multi = a->count > 1;
+    alarm_info_t info = alarm_info(multi ? a->code : s->alarm);
+    // Start each rotating title highlighted, then invert it with the active dot.
+    bool lit = multi ? ((s->now_ms - a->since) / 500u) % 2 == 0 : (s->elapsed / 450u) % 2 == 0;
+    if (multi || lit) {
+        if (lit) u8g2_DrawRBox(g, 0, 0, 128, 15, 2);
+        u8g2_SetDrawColor(g, lit ? 0 : 1);
         u8g2_SetFont(g, BODY);
         line(g, s, 1, 93, 12, info.reason, 1);
         u8g2_DrawVLine(g, 95, 2, 11);
@@ -600,11 +641,24 @@ static void dialog(u8g2_t *g, const screen_t *s)
         u8g2_SetDrawColor(g, 1);
     }
     u8g2_SetFont(g, BODY);
+    int width = multi ? 113 : 118;
     u8g2_DrawRFrame(g, 1, 17, 126, 47, 3);
+    if (multi) {
+        // Keep at most nine marks visible, scrolling the window for longer lists.
+        int n = a->count > 9 ? 9 : a->count;
+        int start = a->index > 4 ? a->index - 4 : 0;
+        if (start + n > a->count) start = a->count - n;
+        for (int i = 0; i < n; ++i) {
+            bool active = i + start == a->index;
+            if (!active || lit)
+                u8g2_DrawBox(g, 121, 40 - (n - 1) * 5 / 2 + i * 5, 2, 2);
+        }
+    }
     bool restored = s->recovery && s->ac_ok;
     const char *first = restored ? "交流已恢复" : info.hint;
     if (s->ac_ok && s->recovery != 255 && s->recovery_wait && *s->recovery_wait) first = s->recovery_wait;
-    line(g, s, 5, 118, 30, first, 1);
+    if (multi && a->index) first = info.hint;
+    line(g, s, 5, width, 30, first, 1);
     char state[32];
     if (s->recovery == 255)
         snprintf(state, sizeof state, "%s", s->recovery_wait && *s->recovery_wait ? s->recovery_wait : "等待交流恢复");
@@ -616,8 +670,8 @@ static void dialog(u8g2_t *g, const screen_t *s)
         strcpy(state, "输出已关断");
     else
         snprintf(state, sizeof state, "告警  当前%s", states[s->state]);
-    line(g, s, 5, 118, 44, state, 1);
-    line(g, s, 5, 118, 58,
+    line(g, s, 5, width, 44, state, 1);
+    line(g, s, 5, width, 58,
          s->recovery         ? "按键取消恢复"
          : s->alarm == 0x40000 ? "请检查存储"
          : fault             ? "单击诊断 长按清除"
@@ -668,16 +722,30 @@ static uint32_t point(unsigned segment)
     n = (n ^ (n >> 15)) * 0x846ca68bu;
     return n ^ (n >> 16);
 }
+// Both sprites share the same normalized path. Half-periods in a 3:2 ratio
+// stagger X/Y impacts, so no corner counts twice, even after dropped frames.
+enum { TRAVEL_X = 7200, TRAVEL_Y = 4800 };
+static unsigned impacts(uint32_t ms)
+{
+    return (ms + TRAVEL_X / 2) / TRAVEL_X + (ms + TRAVEL_Y / 2) / TRAVEL_Y;
+}
+static int travel(uint32_t ms, int period, int span)
+{
+    int t = (ms + period / 2) % (2 * period);
+    if (t > period) t = 2 * period - t;
+    return (t * span + period / 2) / period;
+}
+
 uint8_t screen_idle_mode(const screen_t *s, bool input)
 {
-    uint32_t delay = s->cfg.saver_s * 1000u;
+    uint32_t delay = screen_idle_delay(s);
     if (input || s->alarm || s->popup || s->event.kind || s->wifi_notice || s->boot || s->maintenance ||
         !delay || s->idle_ms < delay) return SAVER_AWAKE;
     uint8_t mode;
     if (s->state == PSU_STATE_OFF) mode = saver_standby(s->cfg.saver_mode);
     else if (s->state == PSU_STATE_ON) mode = saver_running(s->cfg.saver_mode);
     else return SAVER_AWAKE;
-    if (mode == SAVER_MIX) return ((s->idle_ms - delay) / 5000u) % 2 ? SAVER_FACE : SAVER_ROAM;
+    if (mode == SAVER_MIX) return impacts(s->idle_ms - delay) % 2 ? SAVER_FACE : SAVER_ROAM;
     return mode;
 }
 
@@ -743,8 +811,8 @@ static void salary_cat_draw(u8g2_t *g, const screen_t *s)
     }
     if (s->saver == SAVER_ROAM) {
         // The 64x32 canvas can cross the yellow band and reach all four edges.
-        int left = drift(s->idle_ms / 120 + 32, 64);
-        int top = drift(s->idle_ms / 150 + 16, 32);
+        int left = travel(s->idle_ms, TRAVEL_X, 64);
+        int top = travel(s->idle_ms, TRAVEL_Y, 32);
         for (int y = 0; y < 32; ++y) {
             uint8_t *row = dst + ((top + y) >> 3) * 128 + left;
             uint8_t mask = 1u << ((top + y) & 7);
@@ -776,14 +844,9 @@ static void salary_cat_draw(u8g2_t *g, const screen_t *s)
 static void screensaver(u8g2_t *g, const screen_t *s)
 {
     uint32_t ms = s->idle_ms, seed = s->saver_seed;
-    bool face = s->saver == SAVER_FACE;
-    unsigned step = ms / 5000;
-    int t = ms % 5000;
-    uint32_t a = point(step + seed), b = point(step + 1 + seed);
-    int w = face ? 55 : 102, h = face ? 40 : 42;
-    int x = ((a % w) * (5000 - t) + (b % w) * t) / 5000;
-    int y = (((a >> 12) % h) * (5000 - t) + ((b >> 12) % h) * t) / 5000;
-    if (face) {
+    if (s->saver == SAVER_FACE) {
+        unsigned step = impacts(ms);
+        int x = travel(ms, TRAVEL_X, 57), y = travel(ms, TRAVEL_Y, 41);
         uint8_t selected = s->state == PSU_STATE_ON ? saver_running(s->cfg.saver_mode) : saver_standby(s->cfg.saver_mode);
         if (selected == SAVER_MIX) step /= 2;
         // Shuffle each set once per cycle. Reserve the starting face to avoid boundary repeats.
@@ -798,9 +861,14 @@ static void screensaver(u8g2_t *g, const screen_t *s)
             random = point(random);
         }
         u8g2_SetFont(g, TINY);
-        sleepy_face(g, x + 10, y + 3, order[step % 9]);
+        sleepy_face(g, x + 9, y + 2, order[step % 9]);
         return;
     }
+    unsigned step = ms / 5000;
+    int t = ms % 5000;
+    uint32_t a = point(step + seed), b = point(step + 1 + seed);
+    int x = ((a % 102) * (5000 - t) + (b % 102) * t) / 5000;
+    int y = (((a >> 12) % 42) * (5000 - t) + ((b >> 12) % 42) * t) / 5000;
     static const uint8_t lights[] = {1, 3, 7, 6, 4, 0};
     unsigned mask = lights[(ms / 800) % 6];
     for (int i = 0; i < 3; ++i) {
@@ -931,7 +999,7 @@ void screen_draw(u8g2_t *g, const screen_t *s)
             split(g, s);
             break;
         }
-    if (s->alarm && !s->popup && !s->maintenance) u8g2_DrawHLine(g, 0, 15, 128);
+    if (s->alarm && !s->popup && !s->maintenance) u8g2_DrawBox(g, 0, 14, 2, 2);
     if (s->hold && !s->maintenance) {
         u8g2_SetDrawColor(g, 0);
         u8g2_DrawBox(g, 0, 0, 128, 16);

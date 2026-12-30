@@ -1,9 +1,28 @@
 #include "screen.h"
 #include "button.h"
+#include "trend.h"
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+
+// Deterministic demo data for the desktop renderer only.
+enum { CURVE_NORMAL, CURVE_INPUT_SPIKE, CURVE_IDLE, CURVE_HIGH, CURVE_GAP, CURVE_EMPTY };
+static int curve_case;
+size_t trend_copy(trend_point_t *out, size_t cap, uint32_t now, uint32_t window)
+{
+    assert(cap >= 61 && window == 60000);
+    if (curve_case == CURVE_EMPTY) return 0;
+    for (int i = 0; i <= 60; i++) {
+        float p = 180 + 32 * sinf(i * .36f) + 9 * cosf(i * 1.4f) + (i > 19 ? 65 : 0) + (i > 45 ? 40 : 0);
+        if (i == 60) p = 297.7f;
+        if (curve_case == CURVE_IDLE) p = 0;
+        if (curve_case == CURVE_HIGH) p = i < 40 ? 860 : 1100;
+        if (curve_case == CURVE_GAP && i >= 20 && i <= 40) p = NAN;
+        out[i] = (trend_point_t){now - (60-i)*1000u, curve_case == CURVE_INPUT_SPIKE ? 9000 : p + 24.1f, p};
+    }
+    return 61;
+}
 
 static void frame(u8g2_t *g, const char *name)
 {
@@ -181,6 +200,30 @@ static void tests(void)
     assert(!strcmp(alarm_info(alarm_code(&d, 0, false)).id, "P401"));
     d.status[ST_BYTE] = 0;
     assert(!strcmp(alarm_info(alarm_code(&d, 0, true)).id, "W001"));
+    d.status_valid = true;
+    d.status_word = 0x4414;
+    uint32_t group[ALARM_CAP];
+    assert(alarm_collect(0x10000 | PSU_FAULT_OVERCURRENT, &d, true, group) == 3);
+    assert(!strcmp(alarm_info(group[1]).id, "P200") && !strcmp(alarm_info(group[2]).id, "P500"));
+    d.status[ST_IOUT] = 0x02;
+    assert(alarm_collect(alarm_code(&d, 0, false), &d, false, group) == 3);
+    assert(!strcmp(alarm_info(group[0]).id, "P402"));
+    d.status_word = 0x6000;
+    d.status[ST_INPUT] = 3;
+    d.status[ST_IOUT] = 0x21;
+    assert(alarm_collect(alarm_code(&d, 0, false), &d, false, group) == 2);
+    assert(!strcmp(alarm_info(group[0]).id, "P108") && !strcmp(alarm_info(group[1]).id, "P405"));
+    char hint[96];
+    alarm_hint(hint, group[1], alarm_load_bits(group[1], &d));
+    assert(strstr(hint, "P404") && !strstr(hint, "P107"));
+    d.status[ST_INPUT] = 7;
+    d.status[ST_IOUT] = 0xa3;
+    assert(alarm_collect(alarm_code(&d, 0, false), &d, false, group) == 2);
+    assert(!strcmp(alarm_info(group[0]).id, "P104") && !strcmp(alarm_info(group[1]).id, "P401"));
+    d.status[ST_IOUT] |= 0x40;
+    assert(alarm_collect(0x10000 | PSU_FAULT_OVERCURRENT, &d, false, group) == 3);
+    assert(!strcmp(alarm_info(group[2]).id, "P408"));
+    d.status[ST_INPUT] = d.status[ST_IOUT] = -1;
     for (unsigned w = 0; w <= 0xffff; w++) {
         d.status_valid = true;
         d.status_word = w;
@@ -299,7 +342,7 @@ int main(void)
     s.cfg.hold_ms = 2000;
     s.sys = (system_info_t){.chip = "ESP32-C3 r0.4",
                             .chip_temp = 47.5f,
-                            .version = "3.5.6",
+                            .version = "3.6.8",
                             .date = "Dec 25 2026",
                             .uptime = 112932,
                             .free_heap = 141024};
@@ -324,13 +367,48 @@ int main(void)
             if (style == STYLE_METER && s.page != PAGE_HOME) {
                 for (int r = 4; r <= 6; r += 2)
                     for (int x = 0; x < 128; ++x)
-                        assert((buf[128 * r + x] & 3) == 1 && !(buf[128 * (r - 1) + x] & 128));
+                        assert((buf[128 * r + x] & 3) == 0 && !(buf[128 * (r - 1) + x] & 128));
             }
             if (style == STYLE_WINDOW && s.page != PAGE_HOME) {
                 for (int x = 1; x < 124; ++x)
                     assert(!(buf[256 + x] & 2) && !(buf[7 * 128 + x] & 16));
             }
-            if (!s.page) frame(&g, styles[style]);
+            if (!s.page) {
+                frame(&g, styles[style]);
+                memcpy(previous, buf, sizeof previous);
+                s.alarm = 4; // After dismissing an alert only the corner dot may change.
+                screen_draw(&g, &s);
+                assert(!memcmp(previous + 130, buf + 130, sizeof previous - 130));
+                s.alarm = 0;
+                screen_draw(&g, &s);
+            }
+            if (!s.page && style == STYLE_FLOW) {
+                memcpy(previous, buf, 1024);
+                curve_case = CURVE_INPUT_SPIKE;
+                s.pm.val[PIN_W] = 9000;
+                screen_draw(&g, &s);
+                assert(!memcmp(previous, buf, 1024));
+                s.pm.val[PIN_W] = val[PIN_W];
+                for (int x = 29; x <= 126; x++) assert(buf[6 * 128 + x] & 8);
+                float saved_vout = s.pm.val[VOUT];
+                const char *cases[] = {"curve-zero", "curve-1100", "curve-gap", "curve-empty"};
+                for (curve_case = CURVE_IDLE; curve_case <= CURVE_EMPTY; ++curve_case) {
+                    bool high = curve_case == CURVE_HIGH, empty = curve_case == CURVE_EMPTY;
+                    s.pm.val[POUT] = high ? 1100 : empty ? NAN : curve_case == CURVE_IDLE ? 0 : val[POUT];
+                    s.pm.val[IOUT] = high ? 90.02f : empty ? NAN : curve_case == CURVE_IDLE ? 0 : val[IOUT];
+                    s.pm.val[VOUT] = empty ? NAN : val[VOUT];
+                    screen_draw(&g, &s);
+                    frame(&g, cases[curve_case - CURVE_IDLE]);
+                    if (empty || curve_case == CURVE_GAP) {
+                        for (int y = 16; y < 51; ++y) assert(!(buf[128 * (y / 8) + 78] & (1 << (y % 8))));
+                    } else if (high) assert(buf[128 * 2 + 126] & 32); // 1100 W on a 1200 W axis, y=21
+                    else assert(buf[128 * 6 + 78] & 1);
+                }
+                curve_case = CURVE_NORMAL;
+                memcpy(s.pm.val, val, sizeof val);
+                s.pm.val[VOUT] = saved_vout;
+                screen_draw(&g, &s);
+            }
             if (style == STYLE_WINDOW) {
                 for (int x = 93; x <= 99; x++)
                     assert(buf[128 + x] == 0x7e && buf[x] == 0xfe);
@@ -419,6 +497,43 @@ int main(void)
     s.pm.status_word = 0x8842;
     screen_draw(&g, &s);
     frame(&g, "fault");
+    s.alerts = (alarm_cursor_t){.count = 3, .index = 1, .code = 0x5000b};
+    screen_draw(&g, &s);
+    frame(&g, "multiple");
+    memcpy(previous, buf, 1024);
+    s.now_ms = 500;
+    screen_draw(&g, &s);
+    frame(&g, "multiple-off");
+    for (int x = 2; x < 126; ++x) {
+        assert((previous[x] ^ buf[x]) == 0xff);
+        assert((previous[128+x] ^ buf[128+x]) == 0x7f);
+    }
+    for (int i = 256; i < 1024; ++i) {
+        int mask = i == 5 * 128 + 121 || i == 5 * 128 + 122 ? 3 : 0;
+        assert((previous[i] ^ buf[i]) == mask);
+    }
+    assert((buf[5 * 128 + 126] & 0xff) == 0xff);
+    s.now_ms = 0;
+    for (int i = 0; i < 3; ++i) {
+        const uint32_t codes[] = {0x50004, 0x5000b, 0x5000d};
+        s.alerts.index = i;
+        s.alerts.code = codes[i];
+        s.alerts.since = i * 3000;
+        for (int blink = 0; blink < 2; ++blink) {
+            char name[32];
+            snprintf(name, sizeof name, "alert-%d-%d", i, blink);
+            s.now_ms = s.alerts.since + blink * 500;
+            screen_draw(&g, &s);
+            frame(&g, name);
+            for (int k = 0; k < 3; ++k) {
+                int y = 35 + k * 5;
+                assert(!!(buf[128 * (y/8) + 121] & (1 << (y%8))) == (!blink || k != i));
+            }
+        }
+    }
+    s.now_ms = 0;
+    s.alerts = (alarm_cursor_t){0};
+    screen_draw(&g, &s);
     memcpy(previous, buf, 1024);
     for (int i = 0; i < STYLE_COUNT; i++) {
         s.cfg.style = i;
@@ -474,7 +589,7 @@ int main(void)
     frame(&g, "nonlinear");
     for (int row = 4; row <= 6; row += 2)
         for (int x = 0; x < 128; x++)
-            assert((buf[row * 128 + x] & 3) == 1 && !(buf[(row - 1) * 128 + x] & 128));
+            assert((buf[row * 128 + x] & 3) == 0 && !(buf[(row - 1) * 128 + x] & 128));
     strcpy(s.pm.mfr_model, "D495E-S1");
     s.pm.vout_mode = 255;
     const uint16_t words[] = {6284, 6276, 0};
@@ -544,19 +659,31 @@ int main(void)
     s.page = PAGE_HOME;
     s.cfg.style = STYLE_SPLIT;
     s.maintenance = MAINT_NONE;
-    screen_t idle = {.cfg = {.saver_mode = SAVER_MIX | (SAVER_BLANK << 4), .saver_s = 10},
+    screen_t idle = {.cfg = {.saver_mode = SAVER_MIX | (SAVER_BLANK << 4), .saver_s = 10, .saver_on_s = 60},
                      .state = PSU_STATE_OFF, .idle_ms = 9999};
     assert(!screen_idle_mode(&idle, false));
     idle.idle_ms++;
     assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
-    idle.idle_ms += 4999;
+    idle.idle_ms += 2399;
     assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
     idle.idle_ms++;
     assert(screen_idle_mode(&idle, false) == SAVER_FACE);
-    idle.idle_ms += 5000;
+    idle.idle_ms += 1200;
     assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
+    idle.idle_ms = 15000; // No longer swaps at the old 5 second boundary.
+    assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
+    idle.idle_ms = 17200;
+    assert(screen_idle_mode(&idle, false) == SAVER_FACE);
     idle.state = PSU_STATE_ON;
+    idle.idle_ms = 59999;
+    assert(!screen_idle_mode(&idle, false));
+    idle.idle_ms++;
     assert(screen_idle_mode(&idle, false) == SAVER_BLANK && !screen_idle_mode(&idle, true));
+    idle.cfg.saver_mode = SAVER_BLANK | (SAVER_MIX << 4);
+    assert(screen_idle_mode(&idle, false) == SAVER_ROAM);
+    idle.cfg.saver_on_s = 0;
+    assert(!screen_idle_mode(&idle, false));
+    idle.cfg.saver_on_s = 60;
     idle.alarm = 1;
     assert(!screen_idle_mode(&idle, false));
     idle.alarm = 0;
@@ -578,12 +705,14 @@ int main(void)
     }
     assert(face_yellow);
     for (int i = 0; i < 9; i++) {
-        s.idle_ms = i * 5000u;
+        s.saver_seed = i; // Each face at the same origin for the browser sprites.
+        s.idle_ms = 0;
         char name[16];
         snprintf(name, sizeof name, "sleep%d", i);
         screen_draw(&g, &s);
         frame(&g, name);
     }
+    s.saver_seed = 0;
     for (int i = 0; i < 90; i++) {
         char name[20];
         snprintf(name, sizeof name, "sleep-step%d", i);

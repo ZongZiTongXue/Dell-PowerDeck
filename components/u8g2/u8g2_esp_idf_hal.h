@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stdbool.h>
 #include "esp_err.h"
 #include "driver/i2c_master.h"
 #include "u8g2.h"
@@ -8,6 +9,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Renderer only. U8g2 may keep calling the byte callback after a failed transfer.
+void oled_io_begin(void);
+bool oled_io_ok(void);
 
 uint8_t u8x8_byte_esp_idf_i2c(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr);
 uint8_t u8x8_gpio_and_delay_esp_idf(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr);

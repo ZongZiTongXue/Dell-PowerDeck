@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <ctype.h>
 
@@ -176,7 +177,11 @@ app_settings_t *settings_get(void)
     return &s_cfg;
 }
 
-static bool save_blob(const char *key, const void *data, size_t length)
+static atomic_uint write_count, write_failures;
+uint32_t settings_write_count(void) { return write_count; }
+uint32_t settings_write_failures(void) { return write_failures; }
+
+bool settings_write_blob(const char *key, const void *data, size_t length)
 {
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
@@ -185,7 +190,11 @@ static bool save_blob(const char *key, const void *data, size_t length)
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    if (err != ESP_OK) ESP_LOGE(TAG, "save %s failed: %s", key, esp_err_to_name(err));
+    ++write_count;
+    if (err != ESP_OK) {
+        ++write_failures;
+        ESP_LOGE(TAG, "save %s failed: %s", key, esp_err_to_name(err));
+    }
     return err == ESP_OK;
 }
 
@@ -245,14 +254,14 @@ static void cooling_load(void)
 bool cooling_save(const cooling_t *c)
 {
     if (!cooling_valid(c)) return false;
-    if (memcmp(&cooling, c, sizeof cooling) && !save_blob("cooling", c, sizeof cooling)) return false;
+    if (memcmp(&cooling, c, sizeof cooling) && !settings_write_blob("cooling", c, sizeof cooling)) return false;
     cooling = *c;
     return true;
 }
 
 bool settings_save(void)
 {
-    return save_blob(NVS_KEY, &s_cfg, sizeof s_cfg);
+    return settings_write_blob(NVS_KEY, &s_cfg, sizeof s_cfg);
 }
 
 // At boot no writers are running. A live reset requires maintenance mode and the settings lock.
@@ -272,7 +281,12 @@ calibration_t *settings_get_cal(void)
 
 bool settings_save_cal(void)
 {
-    return save_blob("cal", &s_cal, sizeof s_cal);
+    return settings_write_blob("cal", &s_cal, sizeof s_cal);
+}
+
+bool settings_try_lock(void)
+{
+    return s_mutex && xSemaphoreTake(s_mutex, 0) == pdTRUE;
 }
 
 bool settings_lock(void)
@@ -296,7 +310,7 @@ static portMUX_TYPE s_deck_mux = portMUX_INITIALIZER_UNLOCKED;
 _Static_assert(offsetof(deck_settings_t, saver_s) == 28 && offsetof(deck_settings_t, temp3_offset) == 20,
                "deck NVS layout");
 
-_Static_assert(sizeof(deck_settings_t) == 44 && offsetof(deck_settings_t, oled_color) == 40 && offsetof(deck_settings_t, boot_mode) == 36,
+_Static_assert(sizeof(deck_settings_t) == 48 && offsetof(deck_settings_t, saver_on_s) == 44 && offsetof(deck_settings_t, oled_color) == 40 && offsetof(deck_settings_t, boot_mode) == 36,
                "preserve the first 36 bytes for migration");
 
 uint8_t power_memory_read(void)
@@ -313,7 +327,7 @@ uint8_t power_memory_read(void)
 
 bool power_memory_save(uint8_t state)
 {
-    return state <= MEMORY_OC_LV && save_blob("output", &state, sizeof state);
+    return state <= MEMORY_OC_LV && settings_write_blob("output", &state, sizeof state);
 }
 enum { RADIO_TAG = 0xA7 };
 bool radio_power_valid(int dbm)
@@ -323,11 +337,13 @@ bool radio_power_valid(int dbm)
 
 bool deck_valid(const deck_settings_t *v)
 {
-    return v->oled_color <= 2 && v->boot_mode <= POWER_RESTORE && v->fast_boot <= 1 && v->ac_recover <= 1 &&
+    return v->oled_fast <= 1 && v->web_slow <= 1 && v->web_direct <= 1 &&
+           v->oled_color <= 2 && v->boot_mode <= POWER_RESTORE && v->fast_boot <= 1 && v->ac_recover <= 1 &&
            v->ac_delay <= 60 && v->radio_tag == RADIO_TAG &&
            radio_power_valid(v->tx_dbm) && v->standby_eco <= 1 &&
            v->max_minutes <= 10080 && saver_standby(v->saver_mode) < SAVER_COUNT &&
            saver_running(v->saver_mode) < SAVER_COUNT &&
+           (v->saver_on_s == 0 || (v->saver_on_s >= 10 && v->saver_on_s <= 3600)) &&
            (v->saver_s == 0 || (v->saver_s >= 10 && v->saver_s <= 3600)) &&
            (v->suffix_len == 0 || v->suffix_len == 3 || v->suffix_len == 4 || v->suffix_len == 6 ||
             v->suffix_len == 12) &&
@@ -355,18 +371,21 @@ void deck_load(bool legacy)
         esp_err_t err = nvs_get_blob(h, "deck", &s_deck, &sz);
         missing = err == ESP_ERR_NVS_NOT_FOUND;
         nvs_close(h);
-        if (err == ESP_OK && (sz == sizeof(s_deck) || sz == 40 || sz == 36 || (sz == 28 && s_deck.version == 1))) {
+        if (err == ESP_OK && (sz == sizeof(s_deck) || sz == 44 || sz == 40 || sz == 36 || (sz == 28 && s_deck.version == 1))) {
             bool upgrade = s_deck.version == 1;
-            bool migrate = upgrade || s_deck.version == 2;
+            bool migrate = s_deck.version >= 1 && s_deck.version < DECK_VERSION;
+            if (s_deck.version < 4 || sz < 44)
+                s_deck.oled_fast = s_deck.web_slow = s_deck.web_direct = 0;
             // The full-size v2 record cannot distinguish an explicit choice from
             // an inherited self-test flag. Require a fresh opt-in for that layout.
-            if (sz == sizeof s_deck && s_deck.version == 2) s_deck.self_test = 0;
+            if (sz >= 44 && s_deck.version == 2) s_deck.self_test = 0;
             if (migrate) s_deck.version = DECK_VERSION;
             if (sz <= 40) s_deck.oled_color = 0;
             if (sz <= 36) {
                 s_deck.boot_mode = s_cfg.auto_power_on ? POWER_START : POWER_STANDBY;
-                s_deck.ac_delay = 5;
-                s_deck.fast_boot = s_deck.ac_recover = 0;
+                s_deck.ac_delay = 10;
+                s_deck.ac_recover = 1;
+                s_deck.fast_boot = 0;
             }
             if (upgrade) {
                 s_deck.saver_s = 300;
@@ -376,6 +395,14 @@ void deck_load(bool legacy)
                     s_deck.double_click = KEY_PREV;
                 s_deck.triple_click = KEY_STYLE;
                 s_deck.suffix_len = default_suffix();
+            }
+            if (migrate || sz < sizeof s_deck) {
+                s_deck.saver_on_s = s_deck.saver_s;
+                // Only replace the previous factory pair, preserve other customized modes.
+                if (s_deck.saver_mode == SAVER_MIX && s_deck.saver_s == 60) {
+                    s_deck.saver_mode = SAVER_MIX | (SAVER_MIX << 4);
+                    s_deck.saver_s = 30;
+                }
             }
             if (upgrade || s_deck.radio_tag != RADIO_TAG || !radio_power_valid(s_deck.tx_dbm) ||
                 s_deck.standby_eco > 1) {
@@ -392,7 +419,9 @@ void deck_load(bool legacy)
     deck_settings_t initial = {
         .version = DECK_VERSION,
         .boot_mode = missing && legacy && s_cfg.auto_power_on ? POWER_START : POWER_STANDBY,
-        .ac_delay = 5,
+        // Only new settings opt in. Corrupt/unreadable settings must fail closed.
+        .ac_recover = missing,
+        .ac_delay = 10,
         .radio_tag = RADIO_TAG,
         .tx_dbm = 20,
         .standby_eco = 1,
@@ -403,8 +432,9 @@ void deck_load(bool legacy)
         .scroll_speed = 24,
         .hold_ms = 2000,
         .dim_s = 30,
-        .saver_s = 60,
-        .saver_mode = SAVER_MIX,
+        .saver_s = 30,
+        .saver_on_s = 60,
+        .saver_mode = SAVER_MIX | (SAVER_MIX << 4),
         .self_test = 0,
         .address = 0x58,
         .profile = legacy ? PROFILE_D495 : PROFILE_AUTO,
@@ -425,7 +455,7 @@ deck_settings_t deck_get(void)
 bool deck_save(const deck_settings_t *next)
 {
     if (!deck_valid(next)) return false;
-    if (!save_blob("deck", next, sizeof(*next))) return false;
+    if (!settings_write_blob("deck", next, sizeof(*next))) return false;
     taskENTER_CRITICAL(&s_deck_mux);
     s_deck = *next;
     taskEXIT_CRITICAL(&s_deck_mux);
@@ -467,7 +497,7 @@ page_order_t page_order_get(void)
 }
 bool page_order_save(page_order_t order)
 {
-    if (!valid_pages(order) || !save_blob("pages", &order, sizeof order)) return false;
+    if (!valid_pages(order) || !settings_write_blob("pages", &order, sizeof order)) return false;
     taskENTER_CRITICAL(&s_deck_mux);
     pages = order;
     taskEXIT_CRITICAL(&s_deck_mux);

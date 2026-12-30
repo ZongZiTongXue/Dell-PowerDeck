@@ -22,7 +22,7 @@ PowerDeck 把服务器电源的输入、输出和散热状态放到一块小屏�
 ## 🎛️ 从桌面到手机
 
 <table>
-<tr><td width="50%"><h3>⚡ 电源与能效</h3>查看输入输出、负载率、效率和峰值。累计输出可轮换显示 Wh、Ah 和度数，关闭网页后设备仍会记录最近的功率趋势。</td><td width="50%"><h3>🌡️ 风扇与温控</h3>交给电源自动调速、指定固定比例，或上下拖动十个温控点。在同一页对照温度、目标比例和实际 RPM。</td></tr>
+<tr><td width="50%"><h3>⚡ 电源与能效</h3>查看输入输出、负载率、效率和峰值。累计输出可轮换显示 Wh、Ah 和度数，关闭网页后设备仍会记录最近的功率趋势。悬停或轻触<a href="docs/previews/trend-hover.png">折线图</a>可查看该时刻的两路功率。</td><td width="50%"><h3>🌡️ 风扇与温控</h3>交给电源自动调速、指定固定比例，或上下拖动十个温控点。在同一页对照温度、目标比例和实际 RPM。</td></tr>
 <tr><td><h3>⏱️ 自动任务</h3>用倒计时、每周计划或持续满足的条件关机。还可按电压、电流、功率、电量、负载率、效率、转速或温度联动风扇。</td><td><h3>🛡️ 保护与诊断</h3>查看 AC_OK、PWR_OK、PMBus 原始读数和故障原因。告警与动作各保留最近 50 条，可分别清空或导出 CSV。</td></tr>
 <tr><td><h3>📶 本地联网</h3>最多记住五组 2.4 GHz Wi-Fi，优先尝试强信号网络。支持热点配网、后台密码、北京时间校准和网页 OTA。</td><td><h3>📟 屏幕与按键</h3>六种风格、十二个页面。可以调整显示顺序、按键映射和亮度，分别设置待机与输出时的屏保。</td></tr>
 </table>
@@ -31,7 +31,7 @@ PowerDeck 把服务器电源的输入、输出和散热状态放到一块小屏�
 
 <div align="center">
 
-[📱 手机界面](docs/previews/overview-390.png) · [温控曲线](docs/previews/cooling-1440.png) · [芯片温度联动](docs/previews/chip-rule.png) · [屏保设置](docs/previews/idle-preview.png) · [系统日志](docs/previews/journal.png)
+[📱 手机界面](docs/previews/overview-390.png) · [温控曲线](docs/previews/cooling-1440.png) · [芯片温度联动](docs/previews/chip-rule.png) · [屏保设置](docs/previews/idle-preview.png) · [故障详情](docs/previews/fault-sample.png) · [动作日志](docs/previews/journal.png)
 
 </div>
 
@@ -44,19 +44,20 @@ PowerDeck 把服务器电源的输入、输出和散热状态放到一块小屏�
 | [![OLED 六种显示风格](docs/previews/oled-pages.png)](docs/previews/oled-pages.png) | [![分级告警和恢复倒计时](docs/previews/alarms.png)](docs/previews/alarms.png) |
 
 <table>
-<tr><td width="40%"><img src="docs/previews/roam.gif" alt="月薪喵半屏漫游" width="100%"></td><td><h3>🐾 待机时，让月薪喵来值班</h3>小猫可以原尺寸播放，也能缩小后在黄蓝两区漫游。出厂默认每 5 秒在半屏小猫和移动颜文字之间切换，九张表情轮流上场。<br><br><a href="docs/previews/sleep.gif">看睡脸动画</a> · <a href="docs/previews/pixel-pages.png">看英文像素主题</a></td></tr>
+<tr><td width="40%"><img src="docs/previews/alarm-dot.gif" alt="OLED 多项故障轮播" width="100%"></td><td><h3>🔎 关断前，功率到了多少？</h3>在<a href="docs/previews/curve-alerts.png">功率曲线</a>看最近 60 秒的输出变化。发生故障后，在网页里点开<a href="docs/previews/fault-sample.png">历史记录</a>，对照触发时读数和前两秒内的采样峰值。多条告警在小屏上每 3 秒轮换，<a href="docs/previews/multi-alert.png">网页会同时列出</a>。</td></tr>
+<tr><td width="40%"><img src="docs/previews/roam.gif" alt="月薪喵半屏漫游" width="100%"></td><td><h3>🐾 待机时，让月薪喵来值班</h3>小猫可以原尺寸播放，也能缩小后在黄蓝两区漫游。默认待机 30 秒或输出 1 分钟无操作后，小猫和颜文字在屏幕边缘接力，碰边就换班，九张表情轮流上场。<br><br><a href="docs/previews/sleep.gif">看睡脸动画</a> · <a href="docs/previews/pixel-pages.png">看英文像素主题</a></td></tr>
 </table>
 
 ## 🧰 连接和启动
 
 > [!IMPORTANT]
-> **首次上电请断开敏感负载。** 默认上电保持待机。连接负载前请核对上电策略、自动恢复和定时任务。
+> **首次上电请断开敏感负载。** 默认上电保持待机。若面板持续供电且运行时 AC 短暂中断，出厂设置会在交流恢复稳定 10 秒并通过检查后尝试恢复输出。连接负载前请核对上电策略、自动恢复和定时任务。
 >
 > 参考机型为 **D495E-S1**。换用 750 W、1100 W 等电源时，请先核对接口、电平、启动时序和 PMBus 行为。额定功率只用于显示和计算负载率。识别到瓦数不代表整机兼容。
 
 1. **核对硬件**　参考板 SDA 接 GPIO3，SCL 接 GPIO4，BOOT 接 GPIO9。先查看[引脚定义](main/board.h)与[电源适配](docs/guide.md#适配其他电源)。
 2. **安装固件**　首次烧录按[烧录与升级](docs/guide.md#烧录与升级)操作。分区相同的设备先关闭输出、断开敏感负载，再到「系统升级」上传 `dell_powerdeck.bin`。
-3. **打开控制台**　连接默认热点 `型号_MAC后四位`（例如 `D495E-S1_20EA`），未自动弹出时访问 `http://192.168.4.1/`。在可信网络中设置热点与后台密码。默认模式连上路由器后会关闭热点，新地址见 OLED 网络页。
+3. **打开控制台**　连接默认热点 `型号_MAC后四位`（例如 `D495E-S1_20EA`），未自动弹出时访问 `http://192.168.4.1/`。在可信网络中设置热点与后台密码。选择 Wi-Fi 后可仅保存或立即连接，切换时无需重启，新地址见 OLED 网络页。需要临时热点时，在 Loading 期间单击 BOOT。
 
 [📋 上板验收](docs/上板验收.md) · [🔍 故障与测量](docs/故障与测量.md) · [🛠️ 编译与测试](docs/guide.md#开发与验证) · [🐞 反馈问题](https://github.com/ZongZiTongXue/Dell-PowerDeck/issues)
 

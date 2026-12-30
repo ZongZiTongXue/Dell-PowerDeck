@@ -196,13 +196,44 @@ static esp_err_t api_screen(httpd_req_t *req)
 
 static uint32_t boot_id;
 
-static void event_json(cJSON *item, const event_t *e, bool errors)
+static void sample_json(cJSON *item, const fault_sample_t *s)
+{
+    if (!s->present) return;
+    cJSON *v = cJSON_AddObjectToObject(item, "sample");
+    if (!v) return;
+    cJSON_AddBoolToObject(v, "online", s->online);
+    if (s->peak_dw != UINT32_MAX) {
+        add_sample(v, "peak", s->peak_dw / 10.0);
+        add_sample(v, "peak_ms", s->peak_age_ms);
+    }
+    if (!s->online) return;
+    add_sample(v, "age_ms", s->age_ms);
+    cJSON_AddBoolToObject(v, "estimated", s->estimated);
+    if (s->word_valid) add_sample(v, "status", s->word);
+    if (s->rating_w && s->rating_w != UINT16_MAX) add_sample(v, "rating", s->rating_w);
+    if (s->pin_dw != UINT32_MAX) add_sample(v, "pin", s->pin_dw / 10.0);
+    if (s->pout_dw != UINT32_MAX) add_sample(v, "pout", s->pout_dw / 10.0);
+    if (s->vin_dv != UINT16_MAX) add_sample(v, "vin", s->vin_dv / 10.0);
+    if (s->iin_ca != UINT16_MAX) add_sample(v, "iin", s->iin_ca / 100.0);
+    if (s->vout_cv != UINT16_MAX) add_sample(v, "vout", s->vout_cv / 100.0);
+    if (s->iout_ca != UINT16_MAX) add_sample(v, "iout", s->iout_ca / 100.0);
+    if (s->rpm != UINT16_MAX) add_sample(v, "rpm", s->rpm);
+    for (int i = 0; i < 3; i++)
+        if (s->temp_dc[i] != INT16_MIN) add_sample(v, (const char *[]){"t1", "t2", "t3"}[i], s->temp_dc[i] / 10.0);
+}
+
+static void event_json(cJSON *item, const event_t *e, bool errors, const fault_sample_t *sample)
 {
     cJSON_AddNumberToObject(item, "utc", e->utc);
+    if (errors) sample_json(item, sample);
     if (e->kind == EV_ALARM) {
         alarm_info_t a = alarm_info(e->id);
         cJSON_AddStringToObject(item, "code", a.id);
         cJSON_AddStringToObject(item, "title", a.reason);
+        char hint[96];
+        alarm_hint(hint, e->id, e->metric);
+        cJSON_AddStringToObject(item, "detail", hint);
+        cJSON_AddBoolToObject(item, "alarm", true);
         return;
     }
     char title[32], detail[96], code[12];
@@ -223,19 +254,19 @@ static void event_json(cJSON *item, const event_t *e, bool errors)
 // Bound memory use even when both 50-entry lists are full.
 static esp_err_t api_events(httpd_req_t *req)
 {
-    char buf[512];
+    char buf[896];
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     snprintf(buf, sizeof buf, "{\"revision\":%lu,\"actions\":[", (unsigned long)events_revision());
     if (httpd_resp_sendstr_chunk(req, buf) != ESP_OK) return ESP_FAIL;
     for (int errors = 0; errors <= 1; errors++) {
-        event_list_t list;
+        static event_list_t list; // Serialized HTTP handlers. Keep snapshots off the server stack.
         events_read(errors, &list);
         if (errors && httpd_resp_sendstr_chunk(req, "],\"errors\":[") != ESP_OK) return ESP_FAIL;
         for (unsigned i = 0; i < list.count; i++) {
             cJSON *item = cJSON_CreateObject();
             if (!item) return ESP_FAIL;
-            event_json(item, &list.rows[i], errors);
+            event_json(item, &list.rows[i], errors, &list.samples[i]);
             buf[0] = ',';
             bool ok = cJSON_PrintPreallocated(item, buf + 1, sizeof buf - 1, false);
             cJSON_Delete(item);
@@ -287,15 +318,41 @@ static esp_err_t api_status(httpd_req_t *req)
     cJSON_AddBoolToObject(r, "ps_int_low", psu_ctrl_ps_int_low());
     cJSON_AddBoolToObject(r, "alert", psu_ctrl_alert());
     cJSON_AddStringToObject(r, "fault", psu_ctrl_fault_str(psu_ctrl_fault()));
-    uint32_t alarm = alarm_code(&d, psu_ctrl_fault(), psu_ctrl_alert());
+    bool alert = psu_ctrl_alert();
+    uint32_t alarm = alarm_code(&d, psu_ctrl_fault(), alert);
+    uint32_t codes[ALARM_CAP];
+    unsigned count = alarm_collect(alarm, &d, alert, codes);
+    char hint[96];
+    cJSON *alarms = cJSON_AddArrayToObject(r, "alarms");
+    for (unsigned i = 0; alarms && i < count; i++) {
+        alarm_info_t a = alarm_info(codes[i]);
+        cJSON *entry = cJSON_CreateObject();
+        if (!entry) break;
+        cJSON_AddItemToArray(alarms, entry);
+        cJSON_AddStringToObject(entry, "code", a.id);
+        cJSON_AddStringToObject(entry, "title", a.reason);
+        alarm_hint(hint, codes[i], alarm_load_bits(codes[i], &d));
+        cJSON_AddStringToObject(entry, "hint", hint);
+    }
     alarm_info_t msg = alarm_info(alarm);
     cJSON_AddStringToObject(r, "alarm", msg.reason);
     cJSON_AddStringToObject(r, "alarm_id", msg.id);
-    cJSON_AddStringToObject(r, "alarm_hint", msg.hint);
+    alarm_hint(hint, alarm, alarm_load_bits(alarm, &d));
+    cJSON_AddStringToObject(r, "alarm_hint", hint);
     cJSON_AddNumberToObject(r, "alarm_code", alarm);
     cJSON_AddNumberToObject(r, "recovery_seconds", psu_recovery_seconds());
     cJSON_AddStringToObject(r, "recovery_wait", psu_recovery_wait());
     cJSON_AddBoolToObject(r, "oled", ui_ready());
+    cJSON_AddStringToObject(r, "reset_cause", system_reset_reason());
+    cJSON_AddNumberToObject(r, "nvs_attempts", settings_write_count());
+    cJSON_AddNumberToObject(r, "nvs_errors", settings_write_failures());
+    pmbus_diag_t bus_diag = pmbus_diagnostics();
+    cJSON_AddNumberToObject(r, "oled_khz", ui_oled_khz());
+    cJSON_AddNumberToObject(r, "oled_errors", ui_write_errors());
+    cJSON_AddNumberToObject(r, "bus_waits", bus_diag.lock_timeouts);
+    cJSON_AddNumberToObject(r, "bus_resets", bus_diag.resets);
+    cJSON_AddNumberToObject(r, "pm_misses", bus_diag.offline_polls);
+    cJSON_AddNumberToObject(r, "pm_max_ms", bus_diag.max_poll_ms);
     cJSON_AddNumberToObject(r, "limit_remaining", psu_limit_seconds());
     shutdown_t stop = sched_next_shutdown();
     static const char *const sources[] = {"none", "sync", "countdown", "timer", "condition", "limit"};
@@ -400,6 +457,18 @@ static esp_err_t api_status(httpd_req_t *req)
     if (esp_pm_get_configuration(&pm) == ESP_OK) {
         add_sample(r, "cpu_min_mhz", pm.min_freq_mhz);
         add_sample(r, "cpu_max_mhz", pm.max_freq_mhz);
+    }
+    wifi_issue_t issues[SAVED_WIFI_MAX];
+    char trying[33];
+    unsigned nissues = wifi_mgr_issues(issues, SAVED_WIFI_MAX, trying);
+    cJSON_AddStringToObject(r, "connecting_ssid", trying);
+    cJSON *failures = cJSON_AddArrayToObject(r, "wifi_errors");
+    for (unsigned i = 0; i < nissues; ++i) {
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "name", issues[i].ssid);
+        cJSON_AddNumberToObject(item, "code", issues[i].reason);
+        cJSON_AddStringToObject(item, "message", wifi_failure_text(issues[i].reason));
+        cJSON_AddItemToArray(failures, item);
     }
     cJSON_AddBoolToObject(r, "sta_connected", ws.sta_connected);
     cJSON_AddStringToObject(r, "connected_ssid", ws.sta_connected ? ws.sta_ssid : "");
@@ -685,7 +754,7 @@ static esp_err_t api_settings_post(httpd_req_t *req)
     settings_unlock();
     cJSON_Delete(j);
     if (!saved) return send_err(req, "设置写入失败，已恢复原值");
-    ESP_LOGI(TAG, "web: settings saved (WiFi changes take effect after reboot)");
+    ESP_LOGI(TAG, "web: settings saved");
     return send_ok(req);
 }
 
@@ -696,6 +765,9 @@ static esp_err_t api_deck_get(httpd_req_t *req)
 #define FIELD(k) add_sample(r, #k, d.k)
     FIELD(style);
     FIELD(oled_color);
+    FIELD(oled_fast);
+    FIELD(web_slow);
+    FIELD(web_direct);
     FIELD(start_page);
     FIELD(click);
     FIELD(double_click);
@@ -705,6 +777,7 @@ static esp_err_t api_deck_get(httpd_req_t *req)
     FIELD(dim_s);
     FIELD(max_minutes);
     FIELD(saver_s);
+    FIELD(saver_on_s);
     add_sample(r, "saver_mode", saver_standby(d.saver_mode));
     add_sample(r, "saver_on", saver_running(d.saver_mode));
     FIELD(scroll_speed);
@@ -775,6 +848,9 @@ static esp_err_t api_deck_post(httpd_req_t *req)
     }
         SET_FIELD(style);
         SET_FIELD(oled_color);
+        SET_FIELD(oled_fast);
+        SET_FIELD(web_slow);
+        SET_FIELD(web_direct);
         SET_FIELD(start_page);
         SET_FIELD(click);
         SET_FIELD(double_click);
@@ -784,6 +860,7 @@ static esp_err_t api_deck_post(httpd_req_t *req)
         SET_FIELD(dim_s);
         SET_FIELD(max_minutes);
         SET_FIELD(saver_s);
+        SET_FIELD(saver_on_s);
         if (!strcmp(v->string, "saver_mode") || !strcmp(v->string, "saver_on")) {
             if (n >= SAVER_COUNT) ok = false;
             else if (!strcmp(v->string, "saver_on"))
@@ -1311,6 +1388,18 @@ static esp_err_t api_view(httpd_req_t *req)
     cJSON_Delete(j);
     return ok ? send_ok(req) : send_err(req, "显示参数无效或保存失败");
 }
+static esp_err_t api_connect(httpd_req_t *req)
+{
+    char body[256];
+    if (read_body(req, body, sizeof body) < 0) return send_err(req, "无效的连接请求");
+    if (psu_maintenance()) return send_err(req, "系统维护中，请稍后连接");
+    cJSON *j = cJSON_Parse(body);
+    if (!j) return send_err(req, "无效的连接请求");
+    const char *err = wifi_mgr_connect(jstr(j, "ssid", NULL));
+    cJSON_Delete(j);
+    return err ? send_err(req, err) : send_ok(req);
+}
+
 static esp_err_t api_networks(httpd_req_t *req)
 {
     char body[32];
@@ -1421,6 +1510,7 @@ esp_err_t web_start(void)
     reg("/api/login", HTTP_POST, access_login);
     reg("/api/logout", HTTP_POST, access_logout);
     reg("/api/password", HTTP_POST, access_update);
+    reg("/api/connect", HTTP_POST, api_connect);
     reg("/api/scan", HTTP_POST, api_networks);
     reg("/api/scan", HTTP_GET, api_networks);
     reg("/api/view", HTTP_POST, api_view);

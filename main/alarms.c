@@ -1,5 +1,7 @@
 #include "telemetry.h"
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 
 // PowerDeck codes are stable UI labels. Preserve the PSU's raw status separately.
 // Each group is eligible only if its summary flag is set, or the summary is unavailable.
@@ -64,6 +66,54 @@ static const alarm_rule_t rules[] = {
 #define DETAIL_BASE 0x50000u
 #define RULE_COUNT (sizeof rules / sizeof *rules)
 
+// The wire bits double as a compact journal field. Keep input and output
+// independent. Short circuit, current sharing and limiting stay separate.
+static uint8_t load_mask(unsigned reg)
+{
+    return reg == ST_INPUT ? 0x07 : reg == ST_IOUT ? 0xa3 : 0;
+}
+
+static bool secondary_load(const alarm_rule_t *r, int value)
+{
+    if (!(load_mask(r->reg) & r->bit)) return false;
+    // Hard faults precede warnings. For a pair of warnings show power.
+    if (r->reg == ST_INPUT) return r->bit != ((value & 4) ? 4 : (value & 1) ? 1 : 2);
+    return r->bit != ((value & 0x80) ? 0x80 : (value & 2) ? 2 : (value & 1) ? 1 : 0x20);
+}
+
+static int load_register(uint32_t code)
+{
+    if (code == (0x10000u | PSU_FAULT_OVERCURRENT)) return ST_IOUT;
+    if (code >= DETAIL_BASE && code - DETAIL_BASE < RULE_COUNT) {
+        const alarm_rule_t *r = rules + (code - DETAIL_BASE);
+        if (r->bit & load_mask(r->reg)) return r->reg;
+    }
+    return -1;
+}
+
+uint8_t alarm_load_bits(uint32_t code, const pmbus_data_t *d)
+{
+    int reg = load_register(code);
+    if (!d || reg < 0 || !d->online || d->status[reg] <= 0 || d->status[reg] == 0xff) return 0;
+    if (d->status_valid && (d->status_word == 0xffff ||
+        !(d->status_word & (reg == ST_INPUT ? 0x2008 : 0x4010)))) return 0;
+    return d->status[reg] & load_mask(reg);
+}
+
+void alarm_hint(char out[96], uint32_t code, uint8_t bits)
+{
+    alarm_info_t a = alarm_info(code);
+    int reg = load_register(code);
+    size_t used = snprintf(out, 96, "%s", a.hint);
+    bool first = true;
+    for (size_t i = 0; bits && reg >= 0 && i < RULE_COUNT && used < 96; ++i) {
+        const alarm_rule_t *r = rules + i;
+        if (r->reg != reg || !(r->bit & bits & load_mask(reg)) || !strcmp(a.id, r->info.id)) continue;
+        used += snprintf(out + used, 96 - used, "%s%s", first ? " · 同时报出 " : "、", r->info.id);
+        first = false;
+    }
+}
+
 unsigned alarm_scan(const pmbus_data_t *d, bool alert, uint32_t *codes, unsigned capacity)
 {
     if (!capacity) return 0;
@@ -80,6 +130,7 @@ unsigned alarm_scan(const pmbus_data_t *d, bool alert, uint32_t *codes, unsigned
     // OFF, PG# and BUSY are normal in standby. Some D495 units keep CML set
     // for unsupported commands. Keep those in diagnostics unless PS_INT_L asserts.
     unsigned flags = word >= 0 ? (unsigned)word : 0;
+    unsigned covered = 0;
     for (size_t i = 0; i < RULE_COUNT; ++i) {
         const alarm_rule_t *r = rules + i;
         int v = d->status[r->reg];
@@ -87,13 +138,40 @@ unsigned alarm_scan(const pmbus_data_t *d, bool alert, uint32_t *codes, unsigned
         if (r->reg == ST_CML && !alert && !(r->bit & 0x39)) continue;
         if (d->status_valid && !(flags & r->summary)) continue;
         if (word >= 0 && !(r->summary & 0xff00) && !(flags & r->summary)) continue;
+        if (secondary_load(r, v)) continue;
+        covered |= r->summary;
         codes[count++] = DETAIL_BASE + i;
         if (count == capacity) return count;
     }
-    if (count) return count;
-    unsigned mask = flags & 0xF73Du;
-    if (mask || alert) codes[count++] = mask ? mask : 0x20000;
+    // Some supplies report only STATUS_WORD for one or more groups. Don't lose
+    // those groups merely because a different register had a detailed fault.
+    unsigned mask = flags & 0xF73Du & ~covered;
+    static const uint16_t groups[] = {0x2008, 0x8020, 0x4010, 0x0004, 0x0400, 0x1000, 0x0301};
+    for (unsigned i = 0; i < sizeof groups / sizeof *groups; i++) {
+        if (!(mask & groups[i])) continue;
+        codes[count++] = mask & groups[i];
+        if (count == capacity) return count;
+    }
+    if (!count && alert) codes[count++] = 0x20000;
     return count;
+}
+
+// Keep the latched controller fault first. It can duplicate a register detail (e.g. P401).
+_Static_assert(RULE_COUNT + 1 <= ALARM_CAP, "alarm buffer");
+unsigned alarm_collect(uint32_t primary, const pmbus_data_t *d, bool alert, uint32_t codes[ALARM_CAP])
+{
+    if (!primary) return 0;
+    codes[0] = primary;
+    if (!d) return 1;
+    unsigned n = alarm_scan(d, alert, codes + 1, ALARM_CAP - 1);
+    unsigned used = 1;
+    const char *id = alarm_info(primary).id;
+    int reg = load_register(primary);
+    for (unsigned i = 1; i <= n; i++) {
+        if (reg >= 0 && reg == load_register(codes[i])) continue;
+        if (strcmp(id, alarm_info(codes[i]).id)) codes[used++] = codes[i];
+    }
+    return used;
 }
 
 uint32_t alarm_code(const pmbus_data_t *d, psu_fault_t fault, bool alert)

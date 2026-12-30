@@ -13,8 +13,16 @@ typedef struct {
 } wifi_status_t;
 
 /* Brings up WiFi AP and/or STA according to the saved settings and hooks
- * SNTP after the station gets an IP.  Settings changes need a reboot. */
+ * SNTP after the station gets an IP. */
 void wifi_mgr_start(bool temporary_ap);
+// Only public connection results cross into HTTP. Credentials stay in the manager.
+typedef struct {
+    char ssid[33];
+    uint16_t reason;
+} wifi_issue_t;
+// NULL means queued, otherwise returns a user-visible error.
+const char *wifi_mgr_connect(const char *ssid);
+unsigned wifi_mgr_issues(wifi_issue_t *out, unsigned cap, char trying[33]);
 bool wifi_mgr_clock_ready(void);
 const char *wifi_mgr_ssid(void);
 const char *wifi_mgr_id(void);

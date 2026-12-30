@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 #define MAX_PERIOD_TASKS 8
 #define MAX_COND_TASKS 4
@@ -108,6 +109,11 @@ bool settings_factory_reset(void);
 /* The settings struct is shared with the HTTP task; use these around
  * read-modify-write sequences (settings_get() alone is fine for plain reads). */
 bool settings_lock(void);
+bool settings_try_lock(void);
+// Settings and event journal writes. Counters live only in RAM.
+bool settings_write_blob(const char *key, const void *data, size_t length);
+uint32_t settings_write_count(void);
+uint32_t settings_write_failures(void);
 void settings_unlock(void);
 
 // v2 extensions have their own NVS key. Keep the two 0.x blobs ABI-compatible.
@@ -159,9 +165,11 @@ typedef struct {
     uint8_t radio_tag, tx_dbm, standby_eco; // previously tail padding in the 36-byte v2 blob
     uint8_t boot_mode, fast_boot, ac_recover, ac_delay;
     uint8_t oled_color; // Browser rendering of physical panel: yellow/blue, blue, white.
+    uint8_t oled_fast, web_slow, web_direct; // v4 uses the three former padding bytes.
+    uint16_t saver_on_s; // v5: independent output idle timer (seconds)
 } deck_settings_t;
 
-enum { DECK_VERSION = 3 };
+enum { DECK_VERSION = 5 };
 
 enum { POWER_STANDBY, POWER_START, POWER_RESTORE };
 // Only the controller task updates the last confirmed state. Never write on each poll.

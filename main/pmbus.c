@@ -23,6 +23,21 @@ static uint8_t s_addr7;
 static pmbus_data_t s_last;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t s_task;
+static pmbus_diag_t s_diag;
+
+pmbus_diag_t pmbus_diagnostics(void)
+{
+    taskENTER_CRITICAL(&s_mux);
+    pmbus_diag_t copy = s_diag;
+    taskEXIT_CRITICAL(&s_mux);
+    return copy;
+}
+
+// Bound optional reads on a slow bus. Always try the core measurements and STATUS_WORD.
+static bool poll_budget(const pmbus_data_t *d)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000) - d->started_ms < 270;
+}
 
 /* ---------------- low level ---------------- */
 
@@ -277,22 +292,22 @@ static void identity(pmbus_data_t *d, const pmbus_data_t *prev, bool refresh, bo
     const uint8_t regs[] = {0x99, 0x9A, 0x9B, 0x9E, 0x9D, 0x9C};
     for (int i = 0; i < (ext ? 6 : 4); ++i) {
         if (refresh) {
+            if (!poll_budget(d)) break;
             vTaskDelay(pdMS_TO_TICKS(1));
             read_block_string(regs[i], fields[i], 33);
         } else
             memcpy(fields[i], old[i], 33);
     }
-    if (!ext) return;
+    // Cache copies cost no bus time. A slow ordinary poll must not discard the rating.
+    if (!ext || (refresh && !poll_budget(d))) return;
     d->revision = refresh ? byte_or_missing(0x98) : prev->revision;
     d->capability = refresh ? byte_or_missing(0x19) : prev->capability;
     d->fan_config = refresh ? byte_or_missing(0x3A) : prev->fan_config;
     if (refresh) {
-        sample_word(d, MIN_VIN, 0xA0, 0);
-        sample_word(d, MAX_VIN, 0xA1, 0);
-        sample_word(d, MAX_IIN, 0xA2, 0);
-        sample_word(d, MAX_PIN, 0xA3, 0);
-        sample_word(d, MAX_IOUT, 0xA6, 0);
-        sample_word(d, MAX_POUT, 0xA7, 0);
+        const uint8_t fields_ext[] = {MIN_VIN, MAX_VIN, MAX_IIN, MAX_PIN, MAX_IOUT, MAX_POUT};
+        const uint8_t regs_ext[] = {0xA0, 0xA1, 0xA2, 0xA3, 0xA6, 0xA7};
+        for (unsigned i = 0; i < sizeof fields_ext && poll_budget(d); ++i)
+            sample_word(d, fields_ext[i], regs_ext[i], 0);
     } else {
         for (int i = MAX_IOUT; i < CHANNEL_COUNT; ++i) {
             d->val[i] = prev->val[i];
@@ -308,14 +323,15 @@ static bool repair_bus(const pmbus_data_t *d, uint32_t now)
 {
     static unsigned misses, attempts;
     static uint32_t last;
-    if (!psu_ctrl_ac_ok() || (d->status_valid && d->status_word != 0xffff)) {
+    if (!psu_ctrl_ac_ok() || (d->raw_mask && !d->status_valid) || (d->status_valid && d->status_word != 0xffff)) {
         misses = attempts = 0;
         return false;
     }
     psu_state_t state = psu_ctrl_state();
     if (!s_bus || psu_maintenance() || psu_ctrl_pwr_ok() ||
         !(state == PSU_STATE_OFF || state == PSU_STATE_FAULT)) return false;
-    if (attempts >= 3 || ++misses < 2 || (attempts && now - last < 2500)) return false;
+    // After three quick retries allow one guarded reprobe per 30 s until a reply.
+    if (++misses < 2 || (attempts && now - last < (attempts >= 3 ? 30000u : 2500u))) return false;
     last = now;
     ++attempts;
     esp_err_t result = i2c_master_bus_reset(s_bus);
@@ -328,7 +344,7 @@ static void poll_task(void *arg)
 {
     pmbus_data_t d, prev;
     telemetry_reset(&prev);
-    bool had_ext = false, was_running = false;
+    bool had_ext = false, was_running = false, deferred_id = false;
     uint32_t last_id = 0;
     for (;;) {
         int64_t start = esp_timer_get_time();
@@ -341,6 +357,9 @@ static void poll_task(void *arg)
         d.polls = prev.polls + 1;
         d.last_update_ms = prev.last_update_ms;
         if (!bus_enter()) {
+            taskENTER_CRITICAL(&s_mux);
+            ++s_diag.lock_timeouts;
+            taskEXIT_CRITICAL(&s_mux);
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
@@ -369,7 +388,7 @@ static void poll_task(void *arg)
                 d.failed += d.status[i] < 0;
             }
             // Some supplies ACK with FF/0000 during ramp-up. Never replace a valid word by a failed retry.
-            for (int n = 0; n < 2; n++) {
+            for (int n = 0; n < 2 && poll_budget(&d); n++) {
                 bool suspect = running && vout && (d.raw[VOUT] == 0 || d.raw[VOUT] == 0xffff);
                 if (!suspect && vout && d.vout_mode >= 0) break;
                 ++d.vout_retries;
@@ -388,22 +407,25 @@ static void poll_task(void *arg)
                 if (!suspect && n == 0 && (!vout || d.vout_mode < 0)) break;
             }
             bool refresh = !prev.online || had_ext != cfg.extended ||
-                           (!prev.mfr_model[0] && (uint32_t)(start / 1000) - last_id >=
+                           ((deferred_id || !prev.mfr_model[0]) && (uint32_t)(start / 1000) - last_id >=
                             (psu_recovery_seconds() >= 0 && psu_ctrl_ac_ok() ? 2500u : 60000u));
             identity(&d, &prev, refresh, cfg.extended);
-            if (cfg.extended && !refresh && running && !was_running) {
+            if (cfg.extended && !refresh && running && !was_running && poll_budget(&d)) {
                 d.fan_config = byte_or_missing(0x3A);
                 // Some supplies do not report the limit until PWR_OK. Retry once per start.
                 if (!isfinite(d.val[MAX_POUT])) sample_word(&d, MAX_POUT, 0xA7, 0);
             }
             was_running = running;
-            if (refresh) last_id = (uint32_t)(start / 1000);
+            if (refresh) {
+                last_id = (uint32_t)(start / 1000);
+                deferred_id = !poll_budget(&d);
+            }
             had_ext = cfg.extended;
             telemetry_voltage(&d, cfg.profile, cal.vout, cfg.linear_offset);
             voltage_fallback(&d, cfg.profile,
                              running && psu_ctrl_state() == PSU_STATE_ON && psu_ctrl_pwr_ok());
             d.failed += !vin + !vout + !d.status_valid + (d.vout_mode < 0) + !iout + !t1;
-            if (cfg.extended && d.fan_config >= 0 && d.fan_config != 0xff) {
+            if (cfg.extended && poll_budget(&d) && d.fan_config >= 0 && d.fan_config != 0xff) {
                 if (d.fan_config & 0x08) sample_word(&d, FAN2, 0x91, 0);
                 if (d.fan_config & 0x80) sample_word(&d, FAN_TARGET, 0x3B, 0);
             }
@@ -419,6 +441,10 @@ static void poll_task(void *arg)
         telemetry_derive(&d, &prev, cfg.rated_w);
         trend_add(d.sampled_ms, d.val[PIN_W], d.val[POUT]);
         taskENTER_CRITICAL(&s_mux);
+        if (!d.online) ++s_diag.offline_polls;
+        if (repaired) ++s_diag.resets;
+        uint32_t elapsed = d.sampled_ms - d.started_ms;
+        if (elapsed > s_diag.max_poll_ms) s_diag.max_poll_ms = elapsed;
         s_last = d;
         taskEXIT_CRITICAL(&s_mux);
         if (d.online != prev.online || d.polls == 1 || d.status_word != prev.status_word)

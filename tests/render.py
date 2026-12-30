@@ -15,8 +15,10 @@ pages=['home','energy','thermal','status','id','net','input','output','system','
 order=[0,7,6,11,10,2,1,3,5,4,8,9]
 faults=['E003','E001','E002','E004','E005','W002','W001','P100','P401','P301','P500','P700','E999']
 faults[0]='fault'
+curves=['curve-zero','curve-1100','curve-gap','curve-empty']
+alerts=[f'alert-{i}-{b}' for i in range(3) for b in range(2)]
 frames={}
-for name in [s+'-'+p for s in styles for p in pages]+['ac-ready','startup-ready','countdown-off','connected','auto-off','auto-off-alt','auto-fan','pixel-example','pixel-wide','ota','reboot','ap-only','sta-down','matrix-rpm','matrix-na','recovery','P408','oc-trip','warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','sleep6','sleep7','sleep8','id-long','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(90)]:
+for name in curves+alerts+[s+'-'+p for s in styles for p in pages]+['multiple','multiple-off','ac-ready','startup-ready','countdown-off','connected','auto-off','auto-off-alt','auto-fan','pixel-example','pixel-wide','ota','reboot','ap-only','sta-down','matrix-rpm','matrix-na','recovery','P408','oc-trip','warning','fault','hold','boot','waiting','hold-output','passed','reset','release','sleep0','sleep1','sleep2','sleep3','sleep4','sleep5','sleep6','sleep7','sleep8','id-long','nonlinear','loaded','idle','zero','id2','offline','estimated']+faults[1:]+['sleep-step'+str(i) for i in range(90)]:
     raw=Path('build/'+name+'.oled').read_bytes()
     im=Image.new('RGB',(128,64),'#03070d')
     for y in range(64):
@@ -35,6 +37,11 @@ def sheet(names,filename,cols=3,scale=3):
         pen.text((x,y),name.upper().replace('-',' / '),fill='#b9ccdf',font=font)
         preview.paste(frames[name].resize((128*scale,64*scale),Image.Resampling.NEAREST),(x,y+28))
     preview.save('docs/previews/'+filename+'.png')
+sheet(['flow-home','multiple'],'curve-alerts',2,4)
+sheet(curves,'curve-check',2,3)
+markers=[frames[f'alert-{i}-{b}'].resize((512,256), Image.Resampling.NEAREST)
+         for i in range(3) for b in [0,1]*3]
+markers[0].save('docs/previews/alarm-dot.gif',save_all=True,append_images=markers[1:],duration=500,loop=0)
 sheet([s+'-home' for s in styles]+['window-input','window-output','window-thermal','matrix-energy','flow-voltage','meter-status','split-id','pixel-net','window-system','window-about','hold','warning','fault','estimated','offline'],'oled')
 sheet([s+'-'+pages[p] for p in order for s in styles],'oled-pages',6,2)
 sheet(['pixel-'+pages[p] for p in order],'pixel-pages')
@@ -74,6 +81,6 @@ def packed(name):
     return base64.b64encode(out).decode()
 preview={'cat':[packed('salary-cat-4-'+str(i)) for i in range(30)],
          'zzz':[packed('zzz-step'+str(i)) for i in range(72)],
-         'faces':[packed('sleep-step'+str(i)) for i in range(90)]}
+         'faces':[packed('sleep'+str(i)) for i in range(9)]}
 notice=Path('main/salary_cat.LICENSE').read_text(encoding='utf-8')
 Path('main/www/saver.js').write_text('/*! Salary cat frames\n'+notice+'*/\nwindow.saverFrames='+json.dumps(preview)+';\n',encoding='utf-8')

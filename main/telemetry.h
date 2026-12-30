@@ -62,6 +62,10 @@ void voltage_fallback(pmbus_data_t *d, int setting, bool running);
 const char *voltage_note(const pmbus_data_t *d);
 void telemetry_derive(pmbus_data_t *d, const pmbus_data_t *prev, uint16_t rated_w);
 bool output_missing(const pmbus_data_t *d);
+#define ALARM_CAP 56
+uint8_t alarm_load_bits(uint32_t code, const pmbus_data_t *d);
+void alarm_hint(char out[96], uint32_t code, uint8_t bits);
+unsigned alarm_collect(uint32_t primary, const pmbus_data_t *d, bool alert, uint32_t codes[ALARM_CAP]);
 unsigned alarm_scan(const pmbus_data_t *d, bool alert, uint32_t *codes, unsigned capacity);
 uint32_t alarm_code(const pmbus_data_t *d, psu_fault_t fault, bool alert);
 typedef struct {

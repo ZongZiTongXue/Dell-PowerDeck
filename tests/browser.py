@@ -13,7 +13,47 @@ with sync_playwright() as pw:
     page.set_default_timeout(15000)
     page.goto(url); page.wait_for_timeout(450)
     print(page.locator('body').inner_text()[:460]);assert not errors
-    assert page.evaluate("d.device_id === 'D495E-S1_20EA' && mock.settings.brightness === 80 && !cfg.self_test && cfg.saver_mode === 6 && cfg.saver_on === 0 && cfg.saver_s === 60 && cfg.dim_s === 30")
+    assert page.evaluate("d.device_id === 'D495E-S1_20EA' && mock.settings.brightness === 80 && !cfg.self_test && cfg.saver_mode === 6 && cfg.saver_on === 6 && cfg.saver_s === 30 && cfg.saver_on_s === 60 && cfg.dim_s === 30")
+    # Chart hover follows real samples, handles zero and missing values, and stays in the panel.
+    canvas=page.locator('#trend'); canvas.scroll_into_view_if_needed(); page.wait_for_timeout(300)
+    rect=canvas.bounding_box()
+    page.mouse.move(rect['x']+rect['width']-22,rect['y']+55)
+    tip=page.locator('#trendTip'); tip.wait_for(state='visible')
+    assert '北京时间' in tip.inner_text() and tip.inner_text().count(' W')==2
+    box=tip.bounding_box(); assert rect['x'] <= box['x'] < box['x']+box['width'] <= rect['x']+rect['width']+1
+    page.locator('.panel.chart').screenshot(path='docs/previews/trend-hover.png')
+    assert page.evaluate('''() => {
+      const orig = plotted, stamp = orig.now - 12000;
+      plotted = {...orig, points:[[stamp,null,0]]};
+      const rect = $('trend').getBoundingClientRect();
+      inspectTrend({clientX:rect.left + orig.x(stamp),clientY:rect.top + 40});
+      const good = $('trendIn').hidden && !$('trendOut').hidden && $('trendTip').innerText.includes('0.0 W') &&
+        $('trendTip').innerText.includes(new Date(stamp + 28800000).toISOString().slice(11,19));
+      inspectTrend({clientX:rect.left + orig.x(stamp-8000),clientY:rect.top + 40});
+      plotted = orig;
+      return good && $('trendFocus').hidden;
+    }''')
+    page.mouse.move(0,0); assert not tip.is_visible(); page.evaluate('window.scrollTo(0,0)')
+    # Drive the animation clock deterministically. No changes to measured values or control inputs.
+    assert page.evaluate('''() => {
+      if (!(rollDuration(0, 1, 0, 500) < rollDuration(0, 1000, 0, 500) &&
+            rollDuration(0, 1000, 0, 180) < rollDuration(0, 1000, 0, 500))) return false;
+      const el = document.createElement('b'); document.body.append(el);
+      el.textContent = '0 RPM'; liveText(el,'1000 RPM');
+      const a = liveValues.get(el), ticks = [];
+      for (const t of [.25,.5,.75,1.01]) {
+        cancelAnimationFrame(rolling);
+        rollFrame(a.start + a.duration * t);
+        ticks.push(el.textContent);
+      }
+      liveText(el, '600 RPM');
+      const b = liveValues.get(el);
+      cancelAnimationFrame(rolling); rollFrame(b.start + b.duration / 2);
+      liveText(el, '700 RPM'); const from = liveValues.get(el).from;
+      liveText(el, '0 RPM'); el.remove();
+      return ticks.join(',') === '156 RPM,500 RPM,844 RPM,1000 RPM' &&
+             from === 800 && el.textContent === '0 RPM' && !liveValues.has(el);
+    }''')
     assert page.locator('#inputKwh').text_content()=='0.3926'
     page.locator('label.inlineUnit .choice').click();page.get_by_role('option',name='度',exact=True).click()
     assert page.locator('#energyValue').text_content()=='0.3582'
@@ -39,6 +79,8 @@ with sync_playwright() as pw:
             assert not overflow and not errors
     assert page.evaluate('[0,42,60,3600,93784].map(duration)')==['0s','42s','1m 00s','1h 00m 00s','1d 02h 03m 04s']
     assert '本次输出时长' in page.locator('#signals').text_content()
+    bus = page.locator('#bus').text_content()
+    assert all(k in bus for k in ('OLED 写失败','PMBus 无响应','总线等待超时','配置与日志写入','POWERON'))
     page.locator('nav [data-go=cooling]').click()
     page.locator('#coolForm [name=mode][value="2"]').check()
     page.wait_for_timeout(300)
@@ -51,6 +93,7 @@ with sync_playwright() as pw:
     assert page.locator('[data-knot]').count()==10
     assert '芯片温度' in page.locator('#coolRows').text_content()
     assert page.evaluate('rotor.playState==="running" && coolingDraft().temp.every((v,i)=>v===(i+1)*10)')
+    assert page.locator('.coolSide [data-icon="fan"] svg').get_attribute('fill')=='currentColor'
     page.evaluate('sampleData.fan=18000;refresh()')
     page.wait_for_function('rotor.playbackRate>3.9')
     page.evaluate('sampleData.fan=0;refresh()')
@@ -118,7 +161,19 @@ with sync_playwright() as pw:
     page.locator('#journal').screenshot(path='docs/previews/journal.png')
     page.locator('#errTab').click();assert '未校时' in page.locator('#journalRows').text_content()
     rows=export_log('#exportLog')
-    assert [r['代码'] for r in rows]==['E003','P203'] and rows[1]['北京时间']=='未校时'
+    assert [r['代码'] for r in rows]==['P402','P203'] and rows[1]['北京时间']=='未校时'
+    assert rows[0]['触发前2秒输出峰值(W)']=='526.4' and rows[0]['峰值超额(W)']=='31.4' and not rows[1]['输出功率(W)']
+    page.locator('.faultEntry summary').first.click()
+    assert page.locator('.eventRow.errors code').first.evaluate('e=>+getComputedStyle(e).fontWeight>=700')
+    detail=page.locator('.faultEntry[open]').inner_text()
+    assert '526.4 W' in detail and '31.4 W' in detail and '12.20 V' in detail and '508 ms' in detail
+    page.wait_for_selector('#toast',state='hidden');page.mouse.move(0,0)
+    page.locator('#journal').screenshot(path='docs/previews/fault-sample.png')
+    page.set_viewport_size({'width':320,'height':700})
+    assert page.locator('#journalRows').evaluate('e=>e.scrollWidth<=e.clientWidth')
+    page.set_viewport_size({'width':1024,'height':844})
+    page.locator('.faultEntry summary').nth(1).click()
+    assert '没有保存采样值' in page.locator('.faultEntry').nth(1).inner_text()
     page.locator('#clearLog').click();page.locator('#dismiss').click();page.wait_for_selector('#modal',state='hidden')
     assert len(export_log('#exportAll'))==3
     page.locator('#clearLog').click();page.locator('#confirm').click();page.wait_for_function('journal?.errors.length===0 && journal.actions.length===1')
@@ -155,6 +210,8 @@ with sync_playwright() as pw:
     page.locator('nav [data-go=settings]').click()
     assert page.locator('#factoryReset').is_disabled()
     assert not page.locator('[name=self_test]').is_checked()
+    assert page.locator('[name=ac_recover]').is_checked() and page.locator('[name=ac_delay]').input_value()=='10'
+    page.locator('[name=ac_recover]').uncheck()
     assert page.locator('[name=ac_delay]').is_disabled()
     assert not page.locator('#advancedOptions').evaluate('e=>e.open')
     assert not page.locator('[name=suffix_len]').count()
@@ -178,7 +235,7 @@ with sync_playwright() as pw:
     def choose_network(key,label):
         page.locator(f'[name={key}] + .choice').click()
         page.locator('#choices [role=option]').filter(has_text=label).click()
-    save_network=page.locator('#network button.primary')
+    save_network=page.locator('#saveNetwork')
     assert page.locator('#staSignal').text_content()=='-51 dBm'
     choose_network('boot_network','关闭 Wi-Fi')
     assert 'BOOT' in page.locator('#modeHint').text_content()
@@ -221,6 +278,17 @@ with sync_playwright() as pw:
     page.wait_for_selector('#state.bad')
     assert page.locator('#state').evaluate('''el=>{const i=getComputedStyle(el,'::before');return i.width==='16px' && i.maskImage.includes('svg') && !i.content.includes('!')}''')
     page.wait_for_function('document.querySelector("#modalTitle").textContent.includes("E003")'); assert '输出已关断' in page.locator('#message').text_content();page.locator('#confirm').click();page.wait_for_selector('#diagnostics:visible');assert 'E003' in page.locator('#faultDetail').text_content()
+    page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='多项告警').click()
+    page.locator('#tryAlarm').click();page.wait_for_selector('#modal[open]')
+    assert page.locator('#alarm b').all_text_contents()==['P402','P203','P503']
+    assert 'P503' in page.locator('#message').text_content()
+    page.locator('#confirm').click();page.wait_for_selector('#modal',state='hidden')
+    for width in (320, 1440, 1024):
+        page.set_viewport_size({'width':width, 'height':844})
+        boxes=page.locator('#alarm .alert').evaluate_all('els=>els.map(el=>el.getBoundingClientRect().toJSON())')
+        assert len(boxes)==3 and all(b['x']==boxes[0]['x'] and b['right']<=width for b in boxes)
+        assert all(b['bottom']<c['top'] for b,c in zip(boxes,boxes[1:]))
+    page.locator('#alarm').screenshot(path='docs/previews/multi-alert.png')
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='未知错误').click();page.locator('#tryAlarm').click();page.wait_for_selector('#modal[open]');assert '未知错误' in page.locator('#modalTitle').text_content();page.locator('#confirm').click()
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='恢复正常').click();page.locator('#tryAlarm').click();page.wait_for_function('!d.alarm_code')
     page.locator('#demoFault + .choice').click();page.locator('#choices [role=option]').filter(has_text='疑似输出短路').click()

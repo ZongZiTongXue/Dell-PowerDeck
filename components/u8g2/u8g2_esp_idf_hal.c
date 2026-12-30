@@ -12,7 +12,7 @@
 
 static const char *TAG = "u8g2_hal";
 
-#define U8G2_I2C_TIMEOUT_MS 100
+#define U8G2_I2C_TIMEOUT_MS 35
 #define U8G2_TX_BUF_SIZE    256
 
 static uint32_t s_last_i2c_err_ms;
@@ -20,9 +20,19 @@ static uint8_t s_tx_buf[U8G2_TX_BUF_SIZE];
 static size_t s_tx_len;
 static bool s_in_transfer;
 static int s_tx_logs;
+static bool s_failed;
+
+void oled_io_begin(void)
+{
+    s_failed = s_in_transfer = false;
+    s_tx_len = 0;
+}
+
+bool oled_io_ok(void) { return !s_failed; }
 
 static void log_i2c_error(void)
 {
+    s_failed = true;
     uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     if (now - s_last_i2c_err_ms > 1000) {
         s_last_i2c_err_ms = now;
@@ -46,9 +56,14 @@ uint8_t u8x8_byte_esp_idf_i2c(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *
 {
     i2c_master_dev_handle_t dev = (i2c_master_dev_handle_t)u8x8->user_ptr;
 
+    if (s_failed) return 0;
+    if (!dev) {
+        log_i2c_error();
+        return 0;
+    }
     switch (msg) {
     case U8X8_MSG_BYTE_SEND:
-        if (dev == NULL || arg_int == 0) {
+        if (arg_int == 0) {
             return 0;
         }
         if (!s_in_transfer) {
@@ -62,7 +77,7 @@ uint8_t u8x8_byte_esp_idf_i2c(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *
         }
         if (s_tx_len + arg_int > sizeof(s_tx_buf)) {
             /* u8g2 单笔最多 25 字节，正常不会走到这里 */
-            flush_tx(dev);
+            if (!flush_tx(dev)) return 0;
         }
         memcpy(s_tx_buf + s_tx_len, arg_ptr, arg_int);
         s_tx_len += arg_int;
@@ -140,10 +155,16 @@ esp_err_t u8g2_esp_idf_i2c_init(u8g2_t *u8g2, i2c_master_bus_handle_t bus,
     u8g2->u8x8.user_ptr = dev;
     u8g2_SetI2CAddress(u8g2, (uint16_t)(addr7 << 1));
 
+    oled_io_begin();
     u8g2_InitDisplay(u8g2);
     u8g2_SetPowerSave(u8g2, 0);
     u8g2_ClearBuffer(u8g2);
     u8g2_SendBuffer(u8g2);
+    if (!oled_io_ok()) {
+        i2c_master_bus_rm_device(dev);
+        u8g2->u8x8.user_ptr = NULL;
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }
 

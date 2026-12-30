@@ -611,7 +611,7 @@ void psu_supervise(const pmbus_data_t *d, bool cancel)
     if (elapsed >= 90000) {
         cancel_recovery();
         recovery_wait = "复核超时 已锁定";
-        events_add((event_t){.kind = EV_TIMEOUT});
+        events_failure((event_t){.kind = EV_TIMEOUT}, d, now);
         return;
     }
     const char *block = (int32_t)(d->started_ms - s_ac_changed_ms) <= 0

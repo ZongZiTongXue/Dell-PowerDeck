@@ -20,6 +20,7 @@
 #include "pmbus.h"
 #include "nvs.h"
 #include "wifi_candidates.h"
+#include "events.h"
 
 static const char *TAG = "wifi";
 
@@ -32,7 +33,7 @@ static char s_sta_ip[16];
 static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;
 static bool s_have_sta;
-static bool s_have_ap, s_auto_ap;
+static bool s_have_ap, s_auto_ap, portal_started;
 static atomic_bool s_ap_active;
 
 static void select_fallback_ap(bool enable)
@@ -70,7 +71,7 @@ static void synced(struct timeval *tv)
 }
 // Only the default event loop talks to the scan driver. HTTP only reads a snapshot.
 ESP_EVENT_DEFINE_BASE(DECK_RADIO);
-enum { MANUAL_SCAN, RADIO_TIMEOUT };
+enum { MANUAL_SCAN, RADIO_TIMEOUT, MANUAL_CONNECT };
 static saved_wifi_t saved[SAVED_WIFI_MAX];
 static wifi_candidates_t candidates;
 static bool scanning, connecting, sta_ready, second_pass;
@@ -79,6 +80,88 @@ static portMUX_TYPE snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
 static wifi_choice_t snapshot[WIFI_CHOICES], pending[WIFI_CHOICES];
 static int available = -1;
 static atomic_bool requested;
+
+// A single staged request is owned by HTTP until posted, then by the event loop.
+// The callback never waits for NVS and never blocks the power control task.
+static struct {
+    saved_wifi_t profiles[SAVED_WIFI_MAX];
+    int pick;
+    bool auto_ap;
+} staged;
+static atomic_bool switching;
+static enum { SWITCH_IDLE, SWITCH_ACK, SWITCH_DRAIN, SWITCH_STA } phase;
+static int active_slot = -1;
+static bool associated, handoff, close_ap_pending, timeout_drain;
+static char trying[33];
+static wifi_issue_t issues[SAVED_WIFI_MAX];
+static int64_t logged_at[SAVED_WIFI_MAX];
+
+unsigned wifi_mgr_issues(wifi_issue_t *out, unsigned cap, char target[33])
+{
+    unsigned n = 0;
+    taskENTER_CRITICAL(&snapshot_lock);
+    memcpy(target, trying, sizeof trying);
+    for (unsigned i = 0; i < SAVED_WIFI_MAX && n < cap; ++i)
+        if (*issues[i].ssid) out[n++] = issues[i];
+    taskEXIT_CRITICAL(&snapshot_lock);
+    return n;
+}
+
+static void report_failure(int slot, unsigned reason)
+{
+    if (slot < 0 || slot >= SAVED_WIFI_MAX) return;
+    int64_t now = esp_timer_get_time();
+    int index = 0;
+    for (int i = 0; i < SAVED_WIFI_MAX; ++i) {
+        if (!strcmp(issues[i].ssid, saved[slot].ssid)) { index = i; break; }
+        if (logged_at[i] < logged_at[index]) index = i;
+    }
+    // Bound flash writes during repeated failed scans. The UI always has the latest result.
+    bool log = !*issues[index].ssid || strcmp(issues[index].ssid, saved[slot].ssid) ||
+               now - logged_at[index] >= 900000000LL ||
+               (issues[index].reason != reason && now - logged_at[index] >= 60000000LL);
+    taskENTER_CRITICAL(&snapshot_lock);
+    memcpy(issues[index].ssid, saved[slot].ssid, sizeof issues[index].ssid);
+    issues[index].reason = reason;
+    trying[0] = 0;
+    taskEXIT_CRITICAL(&snapshot_lock);
+    if (log) {
+        logged_at[index] = now;
+        events_add((event_t){.kind = EV_WIFI_FAILED, .id = reason, .metric = slot + 1});
+    }
+}
+
+static void station_offline(void)
+{
+    connecting = associated = false;
+    taskENTER_CRITICAL(&snapshot_lock);
+    s_sta_connected = false;
+    s_sta_ip[0] = trying[0] = 0;
+    taskEXIT_CRITICAL(&snapshot_lock);
+}
+
+const char *wifi_mgr_connect(const char *ssid)
+{
+    if (!s_started || !ssid || !*ssid) return "请先选择已保存的 Wi-Fi";
+    if (atomic_exchange(&switching, true)) return "正在切换网络，请稍候";
+    if (!settings_lock()) {
+        switching = false;
+        return "设备忙，请重试";
+    }
+    const app_settings_t *cfg = settings_get();
+    staged.pick = -1;
+    staged.auto_ap = cfg->ap_enabled && !cfg->keep_ap && !s_temporary_ap && s_have_ap;
+    for (int i = 0; i < SAVED_WIFI_MAX; ++i) {
+        staged.profiles[i] = *router_at(cfg, i);
+        if (!strcmp(staged.profiles[i].ssid, ssid)) staged.pick = i;
+    }
+    settings_unlock();
+    if (staged.pick >= 0 && esp_event_post(DECK_RADIO, MANUAL_CONNECT, NULL, 0, 0) == ESP_OK) return NULL;
+    const char *error = staged.pick < 0 ? "请先保存这个 Wi-Fi" : "无线服务忙，请稍后重试";
+    memset(&staged, 0, sizeof staged);
+    switching = false;
+    return error;
+}
 
 static void retry(void *arg)
 {
@@ -102,16 +185,28 @@ static void try_next(void)
         memcpy(sc.sta.ssid, saved[i].ssid, strnlen(saved[i].ssid, sizeof sc.sta.ssid));
         strlcpy((char *)sc.sta.password, saved[i].pass, sizeof sc.sta.password);
         sc.sta.threshold.authmode = *saved[i].pass ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+        sc.sta.pmf_cfg.capable = true;
         sc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
         sc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-        if (esp_wifi_set_config(WIFI_IF_STA, &sc) != ESP_OK || esp_wifi_connect() != ESP_OK) continue;
+        esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &sc);
+        if (err == ESP_OK) err = esp_wifi_connect();
+        if (err != ESP_OK) {
+            report_failure(i, NET_DRIVER);
+            ESP_LOGW(TAG, "STA slot %d: %s", i + 1, esp_err_to_name(err));
+            continue;
+        }
+        ESP_LOGI(TAG, "STA trying saved slot %d", i + 1);
         taskENTER_CRITICAL(&snapshot_lock);
         memcpy(s_sta_name, saved[i].ssid, sizeof s_sta_name);
+        memcpy(trying, saved[i].ssid, sizeof trying);
         taskEXIT_CRITICAL(&snapshot_lock);
+        active_slot = i;
+        associated = false;
         connecting = true;
         arm_radio(15000); // Also bound the wait for DHCP.
         return;
     }
+    select_fallback_ap(true);
     ++s_retry;
     arm_radio(s_retry <= 3 ? 3000 : s_retry <= 6 ? 15000 : 60000);
 }
@@ -127,7 +222,8 @@ static void finish_scan(int count)
     taskEXIT_CRITICAL(&snapshot_lock);
     if (!s_have_sta) {
         if (esp_wifi_set_mode(WIFI_MODE_AP) == ESP_OK) sta_ready = false;
-    } else try_next();
+    } else if (s_sta_connected && close_ap_pending) arm_radio(1500);
+    else try_next();
 }
 
 static void begin_scan(void)
@@ -140,6 +236,14 @@ static void begin_scan(void)
         }
         arm_radio(3000); // Wait for WIFI_EVENT_STA_START before scanning.
         return;
+    }
+    // A save-only edit leaves a healthy link alone. On the next reconnection
+    // round, drop deleted profiles and use any corrected passwords.
+    if (s_have_sta && !s_sta_connected && !second_pass) {
+        if (!settings_try_lock()) { arm_radio(200); return; }
+        const app_settings_t *cfg = settings_get();
+        for (unsigned i = 0; i < SAVED_WIFI_MAX; ++i) saved[i] = *router_at(cfg, i);
+        settings_unlock();
     }
     candidates = (wifi_candidates_t){0};
     wifi_scan_config_t params = WIFI_SCAN_PARAMS_DEFAULT_CONFIG();
@@ -193,9 +297,70 @@ static void scan_done(bool ok)
     } else finish_scan(ok ? count : -1);
 }
 
+static void finish_switch(void)
+{
+    phase = SWITCH_IDLE;
+    memset(&staged, 0, sizeof staged);
+    switching = false;
+}
+
+static void switch_step(void)
+{
+    if (phase == SWITCH_ACK) {
+        // Let the HTTP reply reach the old interface before disconnecting it.
+        phase = SWITCH_DRAIN;
+        if (scanning) {
+            esp_wifi_scan_stop();
+            esp_wifi_clear_ap_list();
+            scanning = second_pass = false;
+        }
+        taskENTER_CRITICAL(&snapshot_lock);
+        if (requested) available = -1;
+        requested = false;
+        taskEXIT_CRITICAL(&snapshot_lock);
+        candidates = (wifi_candidates_t){0};
+        // A failed manual switch should try the previous working network next.
+        for (int i = 0; s_sta_connected && i < SAVED_WIFI_MAX; ++i)
+            if (!strcmp(staged.profiles[i].ssid, s_sta_name)) candidates.best[i] = -2;
+        candidates.best[staged.pick] = -1;
+        if (sta_ready && (s_sta_connected || connecting || associated)) esp_wifi_disconnect();
+        station_offline();
+        active_slot = -1;
+        memcpy(saved, staged.profiles, sizeof saved);
+        s_have_sta = true;
+        s_auto_ap = staged.auto_ap;
+        handoff = s_auto_ap && s_ap_active;
+        timeout_drain = false;
+        s_retry = 0;
+        arm_radio(300); // Drain old disconnect/scan events, including same-SSID reconnects.
+        return;
+    }
+    if (!sta_ready) {
+        if (phase != SWITCH_STA && esp_wifi_set_mode(s_have_ap ? WIFI_MODE_APSTA : WIFI_MODE_STA) == ESP_OK) {
+            phase = SWITCH_STA;
+            arm_radio(3000);
+            return;
+        }
+        report_failure(staged.pick, NET_DRIVER);
+        select_fallback_ap(true);
+        finish_switch();
+        arm_radio(3000);
+        return;
+    }
+    finish_switch();
+    try_next();
+}
+
 static void radio_event(int id)
 {
+    if (id == MANUAL_CONNECT) {
+        phase = SWITCH_ACK;
+        close_ap_pending = false;
+        arm_radio(600);
+        return;
+    }
     if (id == MANUAL_SCAN) {
+        if (phase != SWITCH_IDLE || timeout_drain) return;
         if (!requested || scanning) return;
         if (connecting) {
             // A user scan can interrupt an unsuccessful attempt, never a working link.
@@ -203,13 +368,32 @@ static void radio_event(int id)
             connecting = false;
         }
         begin_scan();
-    } else if (deadline && esp_timer_get_time() >= deadline) {
-        if (scanning) {
+    } else if (deadline) {
+        int64_t remaining = deadline - esp_timer_get_time();
+        if (remaining > 0) {
+            // An old timeout may already be queued when a new attempt starts.
+            if (!esp_timer_is_active(retry_timer)) esp_timer_start_once(retry_timer, remaining);
+            return;
+        }
+        if (phase != SWITCH_IDLE) {
+            switch_step();
+        } else if (timeout_drain) {
+            timeout_drain = false;
+            if (requested) begin_scan();
+            else try_next();
+        } else if (close_ap_pending && s_sta_connected && !scanning) {
+            close_ap_pending = false;
+            select_fallback_ap(false);
+        } else if (scanning) {
             esp_wifi_scan_stop();
             esp_wifi_clear_ap_list();
             finish_scan(-1);
         } else if (connecting) {
-            connecting = false;
+            ESP_LOGW(TAG, "STA association or DHCP timed out");
+            if (!requested) report_failure(active_slot, associated ? NET_DHCP : NET_TIMEOUT);
+            timeout_drain = true;
+            select_fallback_ap(true);
+            station_offline();
             esp_wifi_disconnect();
             arm_radio(500);
         } else if (!sta_ready) finish_scan(-1);
@@ -254,25 +438,38 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             ++clock_attempt;
             start_sntp();
         }
+    } else if (phase != SWITCH_IDLE && base == IP_EVENT) {
+        return; // Queued IP events must not complete a new attempt.
     } else if (base == WIFI_EVENT) {
+        if (phase != SWITCH_IDLE && (id == WIFI_EVENT_SCAN_DONE || id == WIFI_EVENT_STA_DISCONNECTED ||
+                                     id == WIFI_EVENT_STA_CONNECTED)) return;
         switch (id) {
         case WIFI_EVENT_SCAN_DONE:
             scan_done(((wifi_event_sta_scan_done_t *)data)->status == 0);
             break;
         case WIFI_EVENT_STA_START:
             sta_ready = true;
-            if (s_have_sta || requested) begin_scan();
+            if (phase == SWITCH_STA) switch_step();
+            else if (phase == SWITCH_IDLE && (s_have_sta || requested)) begin_scan();
             break;
         case WIFI_EVENT_STA_STOP:
             sta_ready = false;
             break;
+        case WIFI_EVENT_STA_CONNECTED:
+            associated = true;
+            break;
         case WIFI_EVENT_STA_DISCONNECTED: {
+            timeout_drain = false;
+            close_ap_pending = false;
             bool was_online = s_sta_connected;
-            connecting = false;
-            s_sta_connected = false;
-            s_sta_ip[0] = '\0';
+            const wifi_event_sta_disconnected_t *ev = data;
+            if (ev->ssid_len && (ev->ssid_len > 32 || strlen(s_sta_name) != ev->ssid_len ||
+                                  memcmp(ev->ssid, s_sta_name, ev->ssid_len))) break;
+            if ((was_online || connecting) && !requested) report_failure(active_slot, ev->reason);
+            station_offline();
             if (!s_have_sta) break;
-            select_fallback_ap(true);
+            ESP_LOGW(TAG, "STA disconnected, reason=%u", (unsigned)((wifi_event_sta_disconnected_t *)data)->reason);
+            if (was_online) select_fallback_ap(true);
             if (scanning) break;
             if (requested || was_online) begin_scan();
             else try_next();
@@ -283,6 +480,10 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             break;
         case WIFI_EVENT_AP_START:
             s_ap_active = true;
+            if (!portal_started) {
+                portal_start();
+                portal_started = true;
+            }
             ESP_LOGI(TAG, "AP started");
             break;
         case WIFI_EVENT_AP_STACONNECTED: {
@@ -300,8 +501,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         if (!s_sta_connected) return; // A delayed lost-IP event can outlive a disconnect.
-        s_sta_connected = false;
-        s_sta_ip[0] = '\0';
+        close_ap_pending = false;
+        report_failure(active_slot, NET_DHCP);
+        station_offline();
         select_fallback_ap(true);
         if (!scanning) {
             candidates.tried = (1u << SAVED_WIFI_MAX) - 1;
@@ -310,14 +512,32 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
-        esp_ip4addr_ntoa(&ev->ip_info.ip, s_sta_ip, sizeof(s_sta_ip));
+        if (!associated || (!connecting && !s_sta_connected)) return;
+        char ip[16] = {0};
+        esp_ip4addr_ntoa(&ev->ip_info.ip, ip, sizeof ip);
+        taskENTER_CRITICAL(&snapshot_lock);
+        memcpy(s_sta_ip, ip, sizeof ip);
         s_sta_connected = true;
+        trying[0] = 0;
+        for (unsigned i = 0; i < SAVED_WIFI_MAX; ++i) {
+            if (!strcmp(issues[i].ssid, s_sta_name)) {
+                issues[i] = (wifi_issue_t){0};
+                logged_at[i] = 0;
+            }
+        }
+        taskEXIT_CRITICAL(&snapshot_lock);
         connecting = false;
         if (!scanning) {
             arm_radio(0);
             if (requested) begin_scan();
         }
-        select_fallback_ap(false);
+        // A browser on the provisioning AP needs a chance to read the new IP.
+        if (handoff && s_ap_active && s_auto_ap) {
+            close_ap_pending = true;
+            if (!scanning) arm_radio(8000);
+        } else if (!close_ap_pending) select_fallback_ap(false);
+        else if (!scanning) arm_radio(1500);
+        handoff = false;
         s_retry = 0;
         clock_attempt = 0;
         ESP_LOGI(TAG, "STA got IP " IPSTR "  open http://%s/", IP2STR(&ev->ip_info.ip), s_sta_ip);
@@ -370,12 +590,12 @@ void wifi_mgr_start(bool temporary_ap)
 {
     app_settings_t *cfg = settings_get();
     s_temporary_ap = temporary_ap;
-    s_have_ap = temporary_ap || cfg->ap_enabled;
+    wifi_plan_t plan = wifi_boot_plan(cfg, temporary_ap);
+    s_have_ap = plan.hotspot || plan.fallback;
     load_identity();
     wifi_mgr_configured_name(s_name);
-    s_have_sta = !temporary_ap && cfg->wifi_enabled && cfg->router.ssid[0] != '\0';
-
-    s_auto_ap = s_have_sta && s_have_ap && !cfg->keep_ap;
+    s_have_sta = plan.station;
+    s_auto_ap = plan.fallback;
     if (!s_have_ap && !s_have_sta) {
         ESP_LOGW(TAG, "WiFi disabled in settings (AP and STA both off)");
         return;
@@ -399,11 +619,14 @@ void wifi_mgr_start(bool temporary_ap)
     esp_timer_create_args_t args = {.callback = retry, .name = "wifi-retry"};
     ESP_ERROR_CHECK(esp_timer_create(&args, &retry_timer));
     ESP_ERROR_CHECK(esp_event_handler_register(DECK_RADIO, ESP_EVENT_ANY_ID, wifi_event_handler, NULL));
-    if (s_have_sta) {
+    { // An AP-only boot can acquire its first router without a restart.
         esp_timer_create_args_t clock_args = {.callback = clock_timeout, .name = "clock-retry"};
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_event_handler_register(DECK_TIME_RETRY, 0, wifi_event_handler, NULL));
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_create(&clock_args, &clock_timer));
     }
+    // Register IDF's netif handlers first, so STA is ready before our startup scan.
+    s_sta_netif = esp_netif_create_default_wifi_sta();
+    if (s_have_ap) s_ap_netif = esp_netif_create_default_wifi_ap();
     ESP_ERROR_CHECK(
         esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL));
     ESP_ERROR_CHECK(
@@ -422,14 +645,11 @@ void wifi_mgr_start(bool temporary_ap)
     }
     ESP_ERROR_CHECK(esp_wifi_set_mode(mode));
 
-    // AP-only boot also needs STA when a web scan temporarily enters APSTA mode.
-    s_sta_netif = esp_netif_create_default_wifi_sta();
     if (s_have_sta) {
         for (unsigned i = 0; i < SAVED_WIFI_MAX; i++) saved[i] = *router_at(cfg, i);
         strlcpy(s_sta_name, saved[0].ssid, sizeof s_sta_name);
     }
     if (s_have_ap) {
-        s_ap_netif = esp_netif_create_default_wifi_ap();
         esp_netif_dns_info_t dns = {0};
         dns.ip.type = ESP_IPADDR_TYPE_V4;
         dns.ip.u_addr.ip4.addr = inet_addr(AP_ADDRESS);
@@ -453,13 +673,17 @@ void wifi_mgr_start(bool temporary_ap)
                  ac.ap.authmode == WIFI_AUTH_OPEN ? "OPEN" : "WPA2");
     }
 
+    // Stage AP credentials in RAM without advertising during initial STA discovery.
+    if (plan.fallback) {
+        mode = WIFI_MODE_STA;
+        ESP_ERROR_CHECK(esp_wifi_set_mode(mode));
+    }
     ESP_ERROR_CHECK(esp_wifi_start());
     s_started = true;
     if (s_have_sta) ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
     // Both interfaces share the same radio. The driver takes quarter-dBm units.
     int8_t limit = (int8_t)(4 * (temporary_ap ? 20 : deck_get().tx_dbm));
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_max_tx_power(limit));
-    if (s_have_ap) portal_start();
     ESP_LOGI(TAG, "WiFi started, mode=%d", (int)mode);
 }
 
@@ -471,11 +695,11 @@ void wifi_mgr_get_status(wifi_status_t *out)
     memset(out, 0, sizeof(*out));
     out->started = s_started;
     out->temporary_ap = s_temporary_ap;
-    out->sta_connected = s_sta_connected;
     taskENTER_CRITICAL(&snapshot_lock);
+    out->sta_connected = s_sta_connected;
     memcpy(out->sta_ssid, s_sta_name, sizeof out->sta_ssid);
+    if (out->sta_connected) memcpy(out->sta_ip, s_sta_ip, sizeof out->sta_ip);
     taskEXIT_CRITICAL(&snapshot_lock);
-    if (out->sta_connected) strlcpy(out->sta_ip, s_sta_ip, sizeof out->sta_ip);
     if (s_ap_netif && s_ap_active) {
         esp_netif_ip_info_t info;
         if (esp_netif_get_ip_info(s_ap_netif, &info) == ESP_OK) {
@@ -486,7 +710,7 @@ void wifi_mgr_get_status(wifi_status_t *out)
 
 int wifi_mgr_scan(bool start, wifi_choice_t *choices)
 {
-    if (!s_started) return -1;
+    if (!s_started || switching) return -1;
     if (start && !atomic_exchange(&requested, true)) {
         if (esp_event_post(DECK_RADIO, MANUAL_SCAN, NULL, 0, 0) != ESP_OK) {
             requested = false;

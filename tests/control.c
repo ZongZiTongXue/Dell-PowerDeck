@@ -95,6 +95,7 @@ bool pmbus_ack_input_loss(const pmbus_data_t *sample) {
 #include "events.h"
 static event_t last_event;
 void events_add(event_t e) { last_event = e; }
+void events_failure(event_t e, const pmbus_data_t *d, uint32_t now) { last_event = e; }
 #include "psu_ctrl.c"
 #include "startup.c"
 static bool clock_ready;
