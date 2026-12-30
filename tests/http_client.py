@@ -194,7 +194,10 @@ with sync_playwright() as pw:
     page.set_input_files('#file',{'name':'wrong.bin','mimeType':'application/octet-stream','buffer':bytes(wrong)})
     page.locator('#install').click();page.wait_for_selector('#modal[open]');assert 'ESP32-C3' in page.locator('#message').text_content();page.locator('#confirm').click();assert not any(k=='ota' for k,v in calls)
     page.evaluate('window.oldConsole = true')
-    page.set_input_files('#file','build/dell_powerdeck.bin');page.locator('#install').click();page.wait_for_selector('#modal[open]');assert version in page.locator('#modalTitle').text_content();page.locator('#confirm').click();page.wait_for_function('!window.oldConsole && typeof d!=="undefined" && !updating && d.fw==="'+version+'"',timeout=20000)
+    filename=f'Dell-PowerDeck-v{version}.bin'
+    page.set_input_files('#file',{'name':filename,'mimeType':'application/octet-stream','buffer':image})
+    assert page.locator('#fileName').text_content()==filename
+    page.locator('#install').click();page.wait_for_selector('#modal[open]');assert version in page.locator('#modalTitle').text_content();page.locator('#confirm').click();page.wait_for_function('!window.oldConsole && typeof d!=="undefined" && !updating && d.fw==="'+version+'"',timeout=20000)
     assert page.url.endswith('#firmware') and page.locator('#install').is_disabled()
     assert calls[-1]==('ota',len(image)) and not errors
     page.locator('nav [data-go=settings]').click()

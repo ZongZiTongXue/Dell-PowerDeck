@@ -22,7 +22,8 @@ for name in ['app.js','style.css','samples.js','saver.js','index.html','login.ht
     assert (www/name).read_bytes() in binary, 'Rebuild to include '+name
 out = Path('release') / ('v'+version)
 out.mkdir(parents=True, exist_ok=True)
-firmware = out / app.name
+# Keep ESP-IDF's internal app name stable. Version the downloadable file only.
+firmware = out / f'Dell-PowerDeck-v{version}.bin'
 firmware.write_bytes(binary)
 html = (www/'index.html').read_text(encoding='utf-8')
 html = html.replace('<link rel="stylesheet" href="style.css" />', '<style>\n'+(www/'style.css').read_text(encoding='utf-8')+'\n</style>')
